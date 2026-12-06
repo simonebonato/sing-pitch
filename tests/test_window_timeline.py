@@ -30,7 +30,7 @@ class SeekableBacking(FakeBacking):
         self.paused = False
 
 
-def running_window(qtbot, tmp_path):
+def running_window(qtbot, tmp_path, mic_seconds=0.5):
     library_song(tmp_path, reference_line(NOTES))
     backings = []
 
@@ -42,7 +42,7 @@ def running_window(qtbot, tmp_path):
     from sing_pitch.pitch.swiftf0 import SwiftF0Tracker
     from sing_pitch.ui import MainWindow
 
-    win = MainWindow(SwiftF0Tracker(), home=tmp_path, input_factory=lambda _i: ArrayInput(quiet(0.5), SR, 256),
+    win = MainWindow(SwiftF0Tracker(), home=tmp_path, input_factory=lambda _i: ArrayInput(quiet(mic_seconds), SR, 256),
                      backing_factory=make, output_info=lambda: ("WF-1000XM5", "headphones"))
     qtbot.addWidget(win)
     win.reference_box.setCurrentText("Melody")
@@ -58,7 +58,9 @@ def test_the_timeline_shows_the_chosen_song_before_start_and_hides_for_other_ref
 
 
 def test_clicking_the_timeline_jumps_the_running_song_and_moves_the_playhead(qtbot, tmp_path):
-    win, backings = running_window(qtbot, tmp_path)
+    # no mic audio: with voice frames already tracked at the first tick, the playhead rightly holds on the click target
+    # until the song heard gets there (PLAYHEAD_HOLD_S); whether the worker had tracked 0.5 s of quiet by then was a race
+    win, backings = running_window(qtbot, tmp_path, mic_seconds=0.0)
     win.show()
     qtbot.waitExposed(win)
     win.seek(7.0)                                          # nothing runs yet: ignored

@@ -24,6 +24,7 @@ from ..music import NOTE_NAMES, note_name
 from ..pitch import PitchTracker
 from ..playback import BackingPlayer, DronePlayer
 from ..library.tempo import TempoDetector, detect_tempo, load_tempo
+from ..lyrics import store as lyrics_store
 from ..playback.transport import LEAD_IN_S, CountIn, Loop
 from ..playback.stretch import SpeedCache, Stretcher, time_stretch
 from ..playback.outputs import OutputKind, default_output_name, headphone_warning, list_outputs, output_kind
@@ -39,6 +40,7 @@ from ..take_store import (last_take_id, load_frames, rescore_take, row_notes, ro
                           saved_config, saved_latency, saved_octave, saved_reference, saved_row, saved_song_times)
 from .eliding import ElidedLabel, eliding_combo
 from .gui_gc import collect_on_the_ui_thread_only
+from .lyrics_view import LyricsStrip
 from .song_axis import SongTimeAxis
 from .timeline import Timeline
 from .speed_prep import SpeedPreparer
@@ -552,6 +554,10 @@ class MainWindow(QtWidgets.QWidget):
         self._dots = pg.ScatterPlotItem(size=6, pen=None)
         plot.addItem(self._dots)
         self._plot = plot
+        self._lyrics_view = LyricsStrip()                      # its own row above the Timeline, shown with it
+        self._lyrics_view.edit_requested.connect(self.edit_lyrics)     # a double-click on it
+        self._lyrics_editor = None
+        self._lyrics_song: tuple[str, float] | None = None    # (song id, lyrics.json mtime) of what it holds
         plot.getViewBox().sigResized.connect(self._apply_y)     # a taller or shorter plot re-spaces the note names
         self._set_y(60)
         self._set_now(0.0)
@@ -602,6 +608,7 @@ class MainWindow(QtWidgets.QWidget):
         notice.addWidget(self.headphones_button)
         layout.addLayout(notice)
         layout.addWidget(self.plot_widget, 1)
+        layout.addWidget(self._lyrics_view)
         layout.addWidget(self.timeline)
         layout.addWidget(self.summary_label)
 
@@ -612,6 +619,7 @@ class MainWindow(QtWidgets.QWidget):
         layout.setSpacing(ROW_SPACING)                      # a fixed gap (the style's differs per pair of widgets), so
         shown = not self.timeline.isHidden()               # the Timeline's room is exactly its height plus one gap
         self._plot_min_h, self._timeline_room = PLOT_MIN_H, max(self.timeline.minimumSize().height(), self.timeline.minimumSizeHint().height()) + ROW_SPACING
+        self._timeline_room += self._lyrics_view.height() + ROW_SPACING      # the Lyrics row comes and goes with it
         self._show_timeline(shown)
 
         self._timer = QtCore.QTimer(self)
@@ -822,14 +830,19 @@ class MainWindow(QtWidgets.QWidget):
     def _show_timeline(self, visible: bool) -> None:
         """Show or hide the Timeline without changing the window's minimum size: hidden, its room goes to the plot's
         minimum height (a window whose minimum changes with the Reference resizes itself, #52)."""
+        lyrics = getattr(self, "_lyrics_view", None)       # the Lyrics row comes and goes with the Timeline
         if not hasattr(self, "_timeline_room"):              # before the layout is built
             self.timeline.setVisible(visible)
+            if lyrics is not None:
+                lyrics.setVisible(visible)
             return
         if visible:                    # the plot gives its extra room back first, so the minimum never stands higher
             self.plot_widget.setMinimumHeight(self._plot_min_h)
             self.timeline.setVisible(True)
+            lyrics.setVisible(True)
         else:
             self.timeline.setVisible(False)
+            lyrics.setVisible(False)
             self.plot_widget.setMinimumHeight(self._plot_min_h + self._timeline_room)
 
     def _preview_song(self, *_) -> None:
@@ -845,6 +858,7 @@ class MainWindow(QtWidgets.QWidget):
         self.timeline.set_melody(melody)
         self._show_timeline(melody is not None)
         self._idle_melody = melody
+        self._show_lyrics_of(melody)                    # also when the plot is kept as the last Take left it
         self.reload_sections()
         self._show_preview()
 
@@ -878,6 +892,7 @@ class MainWindow(QtWidgets.QWidget):
         self._dots.setData([], [])
         self._set_now(0.0)
         self._draw_melody(0.0)
+        self._lyrics_view.show_at(start)                # the line Start would begin on
         axis = self._plot.getAxis("bottom")
         axis.picture = None                             # the x range is the same: the song times on it are not
         axis.update()
@@ -1792,7 +1807,7 @@ class MainWindow(QtWidgets.QWidget):
         otherwise live on with the song playing from a hidden window). The worker thread is stopped here, before any
         Qt object goes. Each step is tried even if one before it fails."""
         for step in (self._close_take, self._close_replay, self._close_calibration, self._close_speed_work,
-                     self._close_history):
+                     self._close_history, self._close_lyrics_editor):
             try:
                 step()
             except Exception:
@@ -1843,9 +1858,66 @@ class MainWindow(QtWidgets.QWidget):
                 self._stop()
             self.summary_label.setText(f"Could not start: {exc}")
 
+    def edit_lyrics(self) -> None:
+        """Open the Lyrics editor for the Melody's song (a window beside this one: the song can play meanwhile)."""
+        from .lyrics_editor import LyricsEditor
+
+        melody = self._melody or self._idle_melody
+        if melody is None:
+            return
+        try:
+            song = Library(self._home).get(melody.song_id)
+            lyrics = lyrics_store.load(song.dir)
+        except Exception:
+            lyrics = None
+        if lyrics is None:
+            self.summary_label.setText("This song has no lyrics yet: sing-pitch lyrics <song> adds them.")
+            return
+        if self._lyrics_editor is not None and self._lyrics_editor.isVisible():
+            if self._lyrics_editor.song_dir == song.dir:
+                self._lyrics_editor.raise_()
+                self._lyrics_editor.activateWindow()
+                return
+            self._lyrics_editor.close()
+        self._lyrics_editor = LyricsEditor(song.meta.title, song.dir, lyrics, self._lyrics_edited, parent=self)
+        self._lyrics_editor.show()
+
+    def _lyrics_edited(self, lyrics) -> None:
+        """A change in the editor shows at once; lyrics.json is written only when the editor saves."""
+        self._lyrics_view.set_lyrics(lyrics)
+
+    def _close_lyrics_editor(self) -> None:
+        if self._lyrics_editor is not None:
+            self._lyrics_editor.close()
+            self._lyrics_editor = None
+
+    def _show_lyrics_of(self, melody, reread: bool = True) -> None:
+        """The Lyrics of the Melody's song in their row (lyrics.json, docs/lyrics.md); none outside Melody or for a song
+        without them. Choosing a song or a Reference reads the file again when it changed (sing-pitch lyrics --force
+        while the window is open). reread=False (Start, a replay) touches no file when that song's are held already:
+        Start does nothing it did not do before them (a Timeline test races the first tick against the worker)."""
+        if getattr(self, "_lyrics_view", None) is None:
+            return
+        if not reread and melody is not None and self._lyrics_song is not None                 and self._lyrics_song[0] == melody.song_id:
+            return
+        lyrics, key = None, None
+        if melody is not None:
+            try:
+                song_dir = Library(self._home).get(melody.song_id).dir
+                path = song_dir / lyrics_store.LYRICS
+                key = (melody.song_id, path.stat().st_mtime if path.exists() else 0.0)
+                if key == self._lyrics_song:
+                    return
+                lyrics = lyrics_store.load(song_dir)
+            except Exception:           # a song or a lyrics.json that cannot be read: no Lyrics, the rest works
+                lyrics = None
+        self._lyrics_song = key
+        self._lyrics_view.set_lyrics(lyrics)
+
     def _show_melody(self, reference: Reference, latency_s: float, octave_k: int = 0) -> None:
         self._previewing, self._preview_clock, self._idle_octave = False, None, 0     # a preview sets these after
         self._melody = reference if reference.kind == "melody" else None
+        self._show_lyrics_of(self._melody, reread=False)   # Start and replays: no disk read when already held
         self._melody_latency = latency_s
         self._ahead = np.empty(0)
         for curve in (self._ref_curve, *self._guide_curves, *self._verdict_curves.values()):
@@ -2278,10 +2350,12 @@ class MainWindow(QtWidgets.QWidget):
         song = float(self._song_times(np.array([now]), fold)[0])
         if until and time.perf_counter() < until and not target - PLAYHEAD_NEAR_S <= song <= target + 1.0:
             self.timeline.set_playhead(target)       # the jump is not heard yet
+            self._lyrics_view.show_at(target)
             return
         self._playhead_hold = (0.0, 0.0)
         if np.isfinite(song):
             self.timeline.set_playhead(song)
+            self._lyrics_view.show_at(song)
 
     def _health_tick(self, started: float) -> None:
         """Tick duration and window size changes for the audio health record (audio_health.py)."""
@@ -2320,6 +2394,7 @@ class MainWindow(QtWidgets.QWidget):
             song_s = self._replay_clock(self._replay.origin_s + elapsed)       # the playhead follows the replayed song
             if song_s is not None:
                 self.timeline.set_playhead(song_s)
+                self._lyrics_view.show_at(song_s)
         if self._backing is not None and not drain_only:
             self.timeline.set_playhead(self._backing.position_s())     # until a song is heard (just below)
             self._show_loop()

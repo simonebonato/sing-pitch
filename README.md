@@ -114,6 +114,20 @@ import the file instead.
 Import only songs you are allowed to use. The imported audio stays in the app's folder on your Mac and is never
 uploaded anywhere.
 
+## Add the lyrics
+
+```
+cd ~/sing-pitch && uv run sing-pitch lyrics "wonderful tonight"
+```
+
+Give part of the song's title. The app finds the lyrics on [LRCLIB](https://lrclib.net) and times every word to the
+singer's voice in your version of the song (about a third of the song's length; the first time it also downloads a
+1.2 GB model). If it finds none, or the wrong ones, paste the lyrics into a text file and add `--file lyrics.txt`. It
+says which lines it could not place and whether the lyrics match the version. With Reference: Melody the lyrics then
+show under the plot: the line being sung, its words lighting up as they are sung, and the next line under it.
+Double-click them to correct them: move lines earlier or later, hide lines your version does not sing, fix a word.
+More in [`docs/lyrics.md`](docs/lyrics.md).
+
 ## Sing
 
 ![Before Start: the melody of the chosen part, with the tolerance band around it](docs/screenshots/preview.png)

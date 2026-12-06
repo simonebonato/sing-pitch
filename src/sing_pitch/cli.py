@@ -1,4 +1,5 @@
-"""Command line: `sing-pitch import <audio file | YouTube link | folder of Logic stems>` and `sing-pitch calibrate`."""
+"""Command line: `sing-pitch import <audio file | YouTube link | folder of Logic stems>`, `sing-pitch lyrics <song>`
+and `sing-pitch calibrate`."""
 from __future__ import annotations
 
 import argparse
@@ -84,3 +85,79 @@ def calibrate_main(argv: list[str], make_run=None, output_name: str | None = Non
     print(f"{output}: {1000 * result.latency_s:.0f} ms ({result.matched}/8 answers, spread "
           f"{1000 * result.spread_s:.0f} ms). Saved as the default for Melody Takes.")
     return 0
+
+
+VERDICTS = {"ok": "the lyrics match this version",
+            "check": "some lines are skipped or doubtful: check them while you sing",
+            "mismatch": "most lines do not match: the lyrics are probably of another version, or another song"}
+
+
+def lyrics_main(argv: list[str], make_aligner=None, fetch=None, home: Path | None = None) -> int:
+    """Add a song's Lyrics: from LRCLIB, or from a text file (pasted lyrics or an LRC file), placed on its vocal."""
+    from .lyrics import lrclib, store
+    from .lyrics.build import build
+    from .lyrics.text import lines_of
+
+    p = argparse.ArgumentParser(prog="sing-pitch lyrics",
+                                description="Add the lyrics of an imported song, timed to its vocal.")
+    p.add_argument("song", help="the song's id or part of its title")
+    p.add_argument("--file", type=Path, help="a text file with the lyrics (one line per line, or an LRC file)")
+    p.add_argument("--force", action="store_true", help="redo them even if the song already has lyrics")
+    args = p.parse_args(argv)
+
+    library = Library(home or config.data_dir())
+    try:
+        song = _find_song(library, args.song)
+    except LookupError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if store.load(song.dir) is not None and not args.force:
+        print(f"{song.meta.title} already has lyrics (--force to redo them)")
+        return 0
+    if args.file is not None:
+        lines = lines_of(args.file.read_text(encoding="utf-8"))
+        source, ref = "file", {"name": args.file.name}
+    else:
+        try:
+            found = lrclib.find(song.meta.title, song.meta.duration_s, fetch=fetch)
+        except lrclib.LyricsNotFound as e:
+            print(f"error: {e}. Paste the lyrics into a text file and add them with --file.", file=sys.stderr)
+            return 1
+        lines = found.lines
+        source, ref = "lrclib", {"id": found.lrclib_id, "artist": found.artist, "track": found.track}
+        print(f"LRCLIB: {found.artist} - {found.track}", file=sys.stderr)
+    if not lines:
+        print("error: no lyrics in the text", file=sys.stderr)
+        return 1
+    if make_aligner is None:
+        from .lyrics.aligner import MmsAligner
+
+        make_aligner = lambda: MmsAligner(config.models_dir())   # noqa: E731
+    aligner = make_aligner()
+    print(f"Placing {len(lines)} lines on the vocal (about a third of the song's length)...", file=sys.stderr,
+          flush=True)
+    lyrics = build(lines, aligner.logp(song.vocals_path), aligner.vocab, source=source, source_ref=ref,
+                   aligner=aligner.name, blank=aligner.blank)
+    store.save(song.dir, lyrics)
+    placed = [ln for ln in lyrics.lines if not ln.skipped]
+    print(f"{song.meta.title}: {len(placed)} of {len(lyrics.lines)} lines placed, {VERDICTS[lyrics.verdict]}.")
+    for ln in lyrics.lines:
+        if ln.skipped:
+            print(f"  not sung in this version: {ln.text}")
+        elif ln.doubtful:
+            print(f"  doubtful at {ln.start_s:6.1f} s: {ln.text}")
+    return 0
+
+
+def _find_song(library: Library, query: str):
+    try:
+        return library.get(query)
+    except KeyError:
+        pass
+    q = query.lower()
+    hits = [s for s in library.list_songs() if q in s.meta.title.lower() or q in s.id]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise LookupError(f"no song matches {query!r}")
+    raise LookupError(f"{len(hits)} songs match {query!r}: " + "; ".join(s.id for s in hits))

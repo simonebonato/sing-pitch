@@ -23,6 +23,7 @@ import = [
     "audioread>=3.0",          # audio-separator 0.48.0 imports it but does not declare it
     "rmvpe-onnx==0.2.3",
     "yt-dlp>=2026.10.26",
+    "transformers>=4.40",      # the Lyrics aligner (MMS, lyrics/aligner.py); torch comes with audio-separator
     "soundfile>=0.13",
 ]
 

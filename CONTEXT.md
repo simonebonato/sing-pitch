@@ -24,6 +24,10 @@ _Avoid_: scale mode
 The Reference where the voice is compared, in sync, with the pitch line extracted from a song's vocal stem while its Backing plays.
 _Avoid_: song mode, karaoke
 
+**Lyrics**:
+A song's words, each timed to the moment it is sung in the imported version (lyrics.json); the text comes from LRCLIB or is pasted, the times always from the song's own vocal.
+_Avoid_: karaoke, subtitles, text
+
 **Backing**:
 The song with its vocal removed, played in headphones during a Melody Take.
 _Avoid_: instrumental, accompaniment

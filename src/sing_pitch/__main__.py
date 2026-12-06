@@ -9,6 +9,10 @@ def main(argv: list[str] | None = None) -> int:
         from .cli import import_main
 
         return import_main(argv[1:])
+    if argv[:1] == ["lyrics"]:
+        from .cli import lyrics_main
+
+        return lyrics_main(argv[1:])
     if argv[:1] == ["calibrate"]:
         from .cli import calibrate_main
 
