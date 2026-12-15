@@ -90,6 +90,10 @@ How far from the target pitch still counts as in tune, set by Simone (±10 to ±
 The plot shows it as a soft band of the Melody's blue around the Melody line (and the note bars), broken where the line is, with no band on the Guide lines; it grows and shrinks with the slider, and a replay shows the Tolerance its Take was saved with. With Melody and a song chosen the plot already shows the Melody preview (the reference around where Start would begin, with the band) before any Take, so the band follows the slider while Simone sets it. A click or a drag on the Timeline and the arrow keys move that preview (and its Lyrics line) to another time before Start; a Take then begins where the preview stands, or at the Section's start when a Section is set.
 _Avoid_: range, threshold, leniency
 
+**Listen**:
+Playing the song from where the preview stands, with the Backing and the Guide vocal at the set volumes and Speed, and no Take: nothing is tracked, scored or saved, and History is not touched. The plot, the Lyrics and the playhead follow the song heard. Pause, Timeline clicks and the arrow keys work as during a Take; Space or the Listen button (it reads Stop listening meanwhile) ends it and the preview stays where the song stopped. Start while listening ends Listen first and begins the Take there. Only with Reference = Melody and a song chosen.
+_Avoid_: practice mode, play-along, dry run
+
 **Timing window**:
 How early or late (up to ±100 ms) a Phrase may be sung and still be scored on pitch alone: each Phrase gets one timing shift, chosen with its Octave shift, and every moment of it is scored strictly at that shift.
 _Avoid_: timing tolerance, slack
