@@ -116,17 +116,38 @@ A line moved, put back or corrected by hand is no longer doubtful: a person has 
 (`WeakMethod`, like `_FocusKeeper`) and connects bound methods, not lambdas, so no reference cycle keeps a window
 alive (the tests' `_no_qt_object_is_left_to_the_cycle_collector`).
 
+## Note starts: the syllables
+
+Notes mode cuts its bars at the singer's **Note starts** (#93), and the Lyrics give them. Each word keeps
+`syllable_starts_s`: where each of its syllables starts, which is where the aligner placed the syllable's first letter.
+The syllables are found from the letters alone (`lyrics/syllables.py`, pure Python, no dictionary): vowel groups, one
+consonant goes to the next syllable, of two or more the last one does unless the pair is a usual onset (zom-bie,
+a-pril); a final silent "e" (love, loved, makes) is no syllable. Whether a final "e" is silent is decided once per song
+(`lyrics_are_italian`: most words end in a, i or o). It is a rule of thumb, not a dictionary: a wrong cut inside a word
+costs nothing when the pitch stays put, because a bar shorter than the Minimum note length merges again.
+
+`lyrics/note_starts.py` turns a Lyrics into the sorted array Melody takes: the syllable starts where known, the word
+start where not (a format 1 file, a line the editor re-spread). Skipped and doubtful lines give none, nor does a
+"mismatch" Lyrics: their times are not trusted.
+
+Measured on Zombie and Music To My Eyes (the aligner re-run in a QA copy, 2026-12-15): at a Minimum note length of 0.1,
+0.15, 0.2, 0.3 s the bars went 456, 328, 263, 202 to 483, 352, 283, 219 on Zombie (+4 to +8 %), and 366, 270, 218, 141
+to 403, 304, 249, 153 on Music To My Eyes (+8 to +14 %). Most word starts fall where the pitch changes anyway; the new
+bars are the repeated syllables on one pitch.
+
 ## lyrics.json
 
 Song times in original-tempo seconds (they hold at any Speed), like `sections.json`. A skipped line keeps its text
-with no times. `format` lets a later version refuse a file it does not know instead of misreading it.
+with no times. `format` lets a later version refuse a file it does not know instead of misreading it. Format 2 adds
+`syllable_starts_s` to each word; a format 1 file is still read (it gives word starts only) and is written as format 2
+at the next save. An older app refuses a format 2 file.
 
 ```json
-{"format": 1, "source": "lrclib", "source_ref": {"id": 38899685, "artist": "Luigi Tenco", "track": "Vedrai Vedrai"},
+{"format": 2, "source": "lrclib", "source_ref": {"id": 38899685, "artist": "Luigi Tenco", "track": "Vedrai Vedrai"},
  "aligner": "mms-300m-1130-forced-aligner", "verdict": "ok", "created_at": "...",
  "lines": [{"text": "Quando la sera me ne torno a casa", "start_s": 11.6, "end_s": 16.2, "skipped": false,
             "confidence": -0.1, "doubtful": false,
-            "words": [{"text": "Quando", "start_s": 11.6, "end_s": 12.2}, "..."]}]}
+            "words": [{"text": "Quando", "start_s": 11.6, "end_s": 12.2, "syllable_starts_s": [11.6, 11.9]}, "..."]}]}
 ```
 
 ## Next

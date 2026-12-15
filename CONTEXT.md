@@ -67,12 +67,16 @@ A run of singing between pauses of about half a second or more; the unit an Auto
 _Avoid_: line, segment
 
 **Notes mode**:
-A view and scoring mode where the reference melody is shown and scored as flat note bars on exact semitones instead of the continuous line.
+A view and scoring mode where the reference melody is shown and scored as flat note bars on exact semitones instead of the continuous line. A bar is cut where the pitch changes and at each **Note start**, so syllables repeated on one pitch are separate bars; a song without Lyrics is cut by pitch alone.
 _Avoid_: piano roll, discrete mode, simplified view
 
 **Minimum note length**:
-The Notes-mode setting (0.1–4 s, or one note per reference Phrase) below which melody movements merge into the neighbouring note; each note takes the semitone the singer holds longest.
+The Notes-mode setting (0.1–4 s, or one note per reference Phrase) below which melody movements merge into the neighbouring note; each note takes the semitone the singer holds longest. A bar between two Note starts that is shorter than this merges too.
 _Avoid_: threshold, interval
+
+**Note start**:
+A song time where the singer starts a new word or syllable. Melody's Notes segmentation takes them as one input (`Melody.notes(min_note_s, note_starts=)`: a sorted array of song times); a cut is allowed at each, even where the pitch does not change. They come from the song's Lyrics (a syllable's start is where the aligner placed its first letter); a Take saved in Notes mode records `note_starts = lyrics` when its bars were cut at them, so its replay and re-score have the same bars.
+_Avoid_: onset (that is the voice's attack, not the word's), beat
 
 **Guide lines**:
 Faint copies of the reference melody one octave above and below the active Octave shift.

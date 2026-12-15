@@ -25,6 +25,7 @@ from ..pitch import PitchTracker
 from ..playback import BackingPlayer, DronePlayer
 from ..library.tempo import TempoDetector, detect_tempo, load_tempo
 from ..lyrics import store as lyrics_store
+from ..lyrics.note_starts import note_starts, note_starts_of_song
 from ..playback.transport import LEAD_IN_S, CountIn, Loop
 from ..playback.stretch import SpeedCache, Stretcher, time_stretch
 from ..playback.outputs import OutputKind, default_output_name, headphone_warning, list_outputs, output_kind
@@ -1392,7 +1393,18 @@ class MainWindow(QtWidgets.QWidget):
 
     def _in_notes_mode(self, melody: Melody) -> Melody:
         """The Melody as the controls want it: its Notes-mode bars when Notes is ticked."""
-        return melody.notes(self._note_length()) if self.notes_box.isChecked() else melody
+        if not self.notes_box.isChecked():
+            return melody
+        return melody.notes(self._note_length(), self._note_starts_of(melody.song_id))
+
+    def _note_starts_of(self, song_id: str) -> np.ndarray:
+        """The song's Lyrics' note starts (lyrics/note_starts.py): the editor's when it is open on this song (they may
+        not be saved yet), else lyrics.json's; empty for a song without Lyrics."""
+        try:
+            lyrics = self._editing_lyrics_of(song_id)
+            return note_starts(lyrics) if lyrics is not None else note_starts_of_song(Library(self._home).get(song_id).dir)
+        except Exception:
+            return np.zeros(0)
 
     def _note_length_moved(self, *_) -> None:
         """The slider moved: the label follows at once; while it is being dragged the song is reloaded only on release."""

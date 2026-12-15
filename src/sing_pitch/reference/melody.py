@@ -12,7 +12,7 @@ from ..config import A4_HZ
 from .base import Target
 from .notes import Note, note_line, segment_notes
 
-_NOTES_CACHE: dict[tuple, list[Note]] = {}     # (song, line digest, Minimum note length) -> its notes
+_NOTES_CACHE: dict[tuple, list[Note]] = {}     # (song, line digest, Minimum note length, note starts) -> its notes
 _NOTES_CACHE_MAX = 64
 
 MIN_CONFIDENCE = 0.3      # RMVPE activation below this = reference unreliable (04-rmvpe notes)
@@ -56,6 +56,14 @@ def _reliable(line: ReferenceLine, min_confidence: float) -> np.ndarray:
     hz = np.asarray(line.hz, dtype=np.float64)
     with np.errstate(invalid="ignore"):
         return (np.asarray(line.confidence) >= min_confidence) & np.isfinite(hz) & (hz > 0)
+
+
+def _clean_starts(note_starts) -> np.ndarray:
+    """Note starts as a sorted, duplicate-free float64 array of finite song times."""
+    if note_starts is None:
+        return np.zeros(0)
+    starts = np.asarray(note_starts, dtype=np.float64).ravel()
+    return np.unique(starts[np.isfinite(starts)])
 
 
 def _midi_line(line: ReferenceLine, min_confidence: float = MIN_CONFIDENCE) -> np.ndarray:
@@ -137,18 +145,25 @@ class Melody:
         unscored[inside] = ~self.scored[j][inside]
         return midi, unscored
 
-    def notes(self, min_note_s: float) -> NotesMelody:
-        """This Melody in Notes mode at the given Minimum note length (notes.PER_PHRASE: one note per Phrase). The
-        segmentation is cached per song, line and length."""
+    def notes(self, min_note_s: float, note_starts=None) -> NotesMelody:
+        """This Melody in Notes mode at the given Minimum note length (notes.PER_PHRASE: one note per Phrase).
+
+        note_starts: the NOTE STARTS, a sorted array of song times (s) where the singer starts a new word or syllable
+        (lyrics.note_starts.note_starts gives the Lyrics'); None or empty: none known, the notes follow the pitch alone.
+        A cut is allowed at each of them even where the pitch does not change (see notes.py), so syllables repeated on
+        one pitch are separate bars. Sorted and deduplicated here, so any array of times will do. The segmentation is a
+        pure function of the line, the length and the note starts, cached per song, line, length and note starts."""
+        starts = _clean_starts(note_starts)
         digest = hashlib.sha1(np.ascontiguousarray(self._t).tobytes() + np.ascontiguousarray(self._midi).tobytes()
                               + np.packbits(self.scored).tobytes()).hexdigest()
-        key = (self.song_id, digest, float(min_note_s))
+        key = (self.song_id, digest, float(min_note_s), starts.tobytes())
         notes = _NOTES_CACHE.get(key)
         if notes is None:
             if len(_NOTES_CACHE) >= _NOTES_CACHE_MAX:
                 _NOTES_CACHE.pop(next(iter(_NOTES_CACHE)))
-            notes = _NOTES_CACHE[key] = segment_notes(self._t, self._midi, self.scored, min_note_s)
-        return NotesMelody(self, float(min_note_s), notes)
+            notes = _NOTES_CACHE[key] = segment_notes(self._t, self._midi, self.scored, min_note_s,
+                                                                note_starts=starts)
+        return NotesMelody(self, float(min_note_s), notes, starts)
 
     def _shifted(self, j: np.ndarray, song_t: np.ndarray, lag_s) -> np.ndarray:
         """The frame a voice lag_s late (negative: early) answers at song time song_t, whose own nearest frame j is
@@ -227,14 +242,17 @@ class NotesMelody(Melody):
 
     _interpolate: ClassVar[bool] = False
 
-    def __init__(self, melody: Melody, min_note_s: float, notes: list[Note]):
+    def __init__(self, melody: Melody, min_note_s: float, notes: list[Note], note_starts=None):
         super().__init__(melody.line, melody.song_id, melody.scored)
         self.min_note_s = min_note_s
+        self.note_starts = _clean_starts(note_starts)      # the song times the notes were cut at besides the pitch
         self.note_list = notes
         self._midi, self._note_index = note_line(len(self._t), self.scored, notes)
 
-    def notes(self, min_note_s: float) -> NotesMelody:
-        return Melody(self.line, self.song_id, self.scored).notes(min_note_s)
+    def notes(self, min_note_s: float, note_starts=None) -> NotesMelody:
+        """Another Minimum note length on the same line; note_starts=None keeps this one's (an empty array drops them)."""
+        return Melody(self.line, self.song_id, self.scored).notes(
+            min_note_s, self.note_starts if note_starts is None else note_starts)
 
     def _target_at(self, j: int, line_midi: float, midi: float | None = None) -> Target:
         return Target(float(self._midi[j]), line_midi=line_midi, note=int(self._note_index[j]))

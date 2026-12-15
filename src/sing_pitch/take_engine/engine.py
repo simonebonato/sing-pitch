@@ -244,4 +244,5 @@ class TakeEngine:
             note_mode="on" if getattr(self._reference, "min_note_s", None) is not None else "off",
             min_note_s=getattr(self._reference, "min_note_s", None),
             config=self._config,
+            note_starts="lyrics" if len(getattr(self._reference, "note_starts", ())) else "",
         )

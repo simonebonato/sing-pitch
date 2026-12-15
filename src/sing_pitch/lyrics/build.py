@@ -2,6 +2,7 @@
 each line (is it trusted?) and the whole (does the text belong to this version of the song?)."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -9,6 +10,7 @@ import numpy as np
 
 from .align import HOP_S, align
 from .store import LyricLine, Lyrics, LyricWord
+from .syllables import lyrics_are_italian, syllable_starts
 from .text import letters, words_of
 
 
@@ -31,22 +33,30 @@ class CheckConfig:
 def build(lines_text: list[str], logp: np.ndarray, vocab: dict[str, int], *, source: str, source_ref: dict,
           aligner: str, config: CheckConfig = CheckConfig(), blank: int = 0) -> Lyrics:
     # letter ids per line, and which word each letter belongs to
-    line_tokens, owners, line_words = [], [], []
+    line_tokens, owners, line_words, line_syllables = [], [], [], []
+    silent_e = not lyrics_are_italian([letters(w) for t in lines_text for w in words_of(t)])
     for text in lines_text:
         words = words_of(text)
-        toks, own = [], []
+        toks, own, cuts = [], [], []
         for wi, w in enumerate(words):
-            for ch in letters(w):
+            first_tok, kept = len(toks), []                  # the word's letters the aligner hears, and which they are
+            for ci, ch in enumerate(letters(w)):
                 if ch in vocab:
                     toks.append(vocab[ch])
                     own.append(wi)
+                    kept.append(ci)
+            # the aligner places letters, so a syllable starts where its first letter was placed
+            cuts.append([first_tok + bisect_left(kept, c) for c in syllable_starts(letters(w), silent_e)
+                         if bisect_left(kept, c) < len(kept)])
+        line_syllables.append(cuts)
         line_tokens.append(np.array(toks, int))
         owners.append(own)
         line_words.append(words)
     a = align(logp, line_tokens, skip_cost=config.skip_cost, blank=blank)
 
     lines, k = [], 0
-    for text, words, toks, own, skipped in zip(lines_text, line_words, line_tokens, owners, a.skipped):
+    for text, words, toks, own, skipped, cuts in zip(lines_text, line_words, line_tokens, owners, a.skipped,
+                                                      line_syllables):
         first, last = a.first[k:k + len(toks)], a.last[k:k + len(toks)]
         k += len(toks)
         if skipped or not len(toks):
@@ -56,7 +66,7 @@ def build(lines_text: list[str], logp: np.ndarray, vocab: dict[str, int], *, sou
         for f, l, wi in zip(first, last, own):
             starts.setdefault(wi, f * HOP_S)
             ends[wi] = (l + 1) * HOP_S
-        timed = [LyricWord(w, _r(starts.get(i)), _r(ends.get(i))) for i, w in enumerate(words)]
+        timed = [LyricWord(w, _r(starts.get(i)), _r(ends.get(i)), _syllables(first, cuts[i])) for i, w in enumerate(words)]
         start, end = first.min() * HOP_S, (last.max() + 1) * HOP_S
         conf = float(np.mean(logp[first, toks]))
         doubtful = conf < config.doubt_confidence or (end - start) / len(toks) < config.min_s_per_letter
@@ -71,6 +81,17 @@ def build(lines_text: list[str], logp: np.ndarray, vocab: dict[str, int], *, sou
     else:
         verdict = "check" if bad > config.check_share else "ok"
     return Lyrics(lines, source, source_ref, aligner, datetime.now().isoformat(timespec="seconds"), verdict)
+
+
+def _syllables(first: np.ndarray, tokens: list[int]) -> tuple[float, ...]:
+    """The times (s) the letters at these positions in the line start at; strictly rising, as one syllable starts after
+    the one before."""
+    out: list[float] = []
+    for k in tokens:
+        t = round(float(first[k]) * HOP_S, 3)
+        if not out or t > out[-1]:
+            out.append(t)
+    return tuple(out)
 
 
 def _r(x):
