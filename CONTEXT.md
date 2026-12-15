@@ -67,7 +67,7 @@ A run of singing between pauses of about half a second or more; the unit an Auto
 _Avoid_: line, segment
 
 **Notes mode**:
-A view and scoring mode where the reference melody is shown and scored as flat note bars on exact semitones instead of the continuous line. A bar is cut where the pitch changes and at each **Note start**, so syllables repeated on one pitch are separate bars; a song without Lyrics is cut by pitch alone.
+A view and scoring mode where the reference melody is shown and scored as flat note bars on exact semitones instead of the continuous line. A bar is cut where the pitch changes and at each **Note start**, so syllables repeated on one pitch are separate bars; a song without Lyrics is cut at the voice's onsets and by pitch.
 _Avoid_: piano roll, discrete mode, simplified view
 
 **Minimum note length**:
@@ -75,8 +75,12 @@ The Notes-mode setting (0.1–4 s, or one note per reference Phrase) below which
 _Avoid_: threshold, interval
 
 **Note start**:
-A song time where the singer starts a new word or syllable. Melody's Notes segmentation takes them as one input (`Melody.notes(min_note_s, note_starts=)`: a sorted array of song times); a cut is allowed at each, even where the pitch does not change. They come from the song's Lyrics (a syllable's start is where the aligner placed its first letter); a Take saved in Notes mode records `note_starts = lyrics` when its bars were cut at them, so its replay and re-score have the same bars.
-_Avoid_: onset (that is the voice's attack, not the word's), beat
+A song time where the singer starts a new word or syllable. Melody's Notes segmentation takes them as one input (`Melody.notes(min_note_s, note_starts=)`: a sorted array of song times); a cut is allowed at each, even where the pitch does not change. They come from the song's Lyrics (a syllable's start is where the aligner placed its first letter) and from the **onsets** of its vocal where the Lyrics do not decide: no Lyrics, or inside a word the Lyrics do not split. A Take saved in Notes mode records `note_starts` as `lyrics`, `voice` or `lyrics+voice` (what its bars were cut at), so its replay and re-score have the same bars.
+_Avoid_: beat
+
+**Onset**:
+A new attack in the separated vocal: a moment where its level climbs at least 5 dB above the 60 ms before (`reference/onsets.py`). Computed once per song, kept in `onsets.npz`, and never while a Take runs. An onset is a note start only where the Lyrics do not already give one.
+_Avoid_: word start (that is the Lyrics')
 
 **Guide lines**:
 Faint copies of the reference melody one octave above and below the active Octave shift.

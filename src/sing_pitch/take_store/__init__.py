@@ -18,7 +18,7 @@ import numpy as np
 from .. import __version__
 from ..config import DEFAULT_TOLERANCE_CENTS, ScoreConfig
 from ..library.player_settings import DEFAULT_MIN_NOTE_S
-from ..lyrics.note_starts import note_starts_of_song
+from ..lyrics.note_starts import note_starts_from
 from ..pitch import PitchFrame
 from ..reference import Key, Melody, NearestNote, Reference
 from ..take_engine import AUTO, LEGACY, OctaveSetting, TakeRecord, linear_song_times, pinned, score_take
@@ -266,8 +266,8 @@ def _reference_for(row: dict, home: Path) -> Reference:
         mode, length = row_notes(row)
         if mode != "on":
             return melody
-        starts = note_starts_of_song(song.dir) if row.get("note_starts") == "lyrics" else None
-        return melody.notes(length, starts)       # a Notes Take is scored against its bars, cut as it was
+        source = row.get("note_starts") or ""
+        return melody.notes(length, note_starts_from(song.dir, source), source)       # a Notes Take is scored against its bars, cut as it was
     raise ValueError(f"re-scoring a {row['reference']} Take needs its Reference")
 
 
@@ -335,7 +335,7 @@ def rescore_take(
         pass_index=int(row["pass_index"]) if row.get("pass_index") else None,
         guide_vocal=guide_vocal, guide_gain=guide_gain, speed_pct=speed_pct,
         note_mode=note_mode, min_note_s=min_note_s, config=config,
-        note_starts=("lyrics" if len(getattr(reference, "note_starts", ())) else "") if given else row.get("note_starts") or "",
+        note_starts=getattr(reference, "note_start_source", "") if given else row.get("note_starts") or "",
     )
     if write:
         _write_rows(summary_path(home), [_row(record) if r["id"] == take_id else r for r in rows])
