@@ -85,7 +85,8 @@ With Reference: Melody, a row between the plot and the Timeline shows:
 - **the next line** under it, smaller.
 
 A song without `lyrics.json` shows a one-line hint there instead. The line shows 0.4 s before its first word, so the
-eye is there in time. It stays until the next one is due, or 1.2 s after its last word. In a pause, the next line
+eye is there in time. It stays until the next one is due, or 1.2 s after its last word; a line whose last word is still sung stays
+past that, but never past the next line's first word (#91). In a pause, the next line
 comes up dimmed when it starts within 4 s. Skipped lines are never shown. Doubtful lines are drawn in italics and
 dimmed: the words are right, the times may not be.
 

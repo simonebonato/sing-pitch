@@ -52,6 +52,17 @@ def test_a_line_stays_until_the_next_one_is_due_and_in_a_long_pause_the_next_one
     assert moment(None, 1.0).line is None
 
 
+def test_a_line_still_being_sung_gives_way_when_the_next_line_starts():
+    held = line("hold it", 10.0)                                 # "it" stretched past the next line's start
+    held = LyricLine(held.text, [held.words[0], LyricWord("it", 10.3, 14.0)], 10.0, 14.0, False, -1.0, False)
+    after = line("next one", 12.0)
+    song = lyrics(held, after)
+    assert moment(song, 12.0 - SHOW_LEAD_S + 0.05).line is held      # still sung: kept past the next one's lead
+    assert moment(song, 12.0 - 0.05).line is held
+    shown = moment(song, 12.0 + 0.05)
+    assert shown.line is after and not shown.upcoming                # the next line has started: it is shown
+
+
 def test_a_line_whose_words_are_all_sung_shows_them_all_lit():
     first = SONG.lines[0]
     m = moment(SONG, first.end_s + 0.05)
