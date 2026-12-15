@@ -1,7 +1,8 @@
-"""Unscored word gaps (#97): where the song's Lyrics say no word is sung, a short dip in the reference is not filled in as
-an s, t or breath, so it stays an Unscored stretch. A dip inside a word stays scored, a sung frame is never un-scored,
-and a Take records the scoring version that cut its stretches (a Take saved before keeps its stretches). No model: the
-lines, the Lyrics and the songs are made up."""
+"""Word gaps (#97, scoring version 2): where the song's Lyrics say no word is sung, a short dip in the reference is not
+filled in as an s, t or breath, so it stays an Unscored stretch. A dip inside a word stays scored and a sung frame is
+never un-scored. Version 3 (test_quiet_dips.py) no longer uses Word gaps; Takes saved with version 2 replay and re-score
+with these stretches, and a Take saved before any version keeps every short dip filled. No model: the lines, the Lyrics
+and the songs are made up."""
 import csv
 
 import numpy as np
@@ -131,7 +132,6 @@ def sing_one_take(home, song):
     with QA(home, mic="echo", time_scale=APP_SPEED) as qa:
         qa.set("reference_box", "Melody")
         qa.set("song_box", song.meta.title)
-        assert qa.window._idle_melody.unscored_spans() != []              # the preview greys the gap out
         qa.set("guide_box", True)
         qa.start_take()
         qa.wait_until(lambda: (qa.song_position() or 0) > 1.0, timeout_s=20)
@@ -139,24 +139,32 @@ def sing_one_take(home, song):
         return qa.takes()[-1]
 
 
-def test_a_take_records_the_scoring_version_and_a_replay_keeps_the_stretch(tmp_path):
-    song = song_with_a_dip(tmp_path)
+def saved_with(home, version: str) -> None:
+    """Rewrite every row of takes.csv as if it had been saved with this scoring version ("" = before the column)."""
+    path = summary_path(home)
+    rows = list(csv.DictReader(open(path)))
+    for r in rows:
+        r["scoring_version"] = version
+    with open(path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def test_a_take_saved_with_version_2_replays_and_rescores_with_its_word_gap_stretch(tmp_path):
+    song = song_with_a_dip(tmp_path)                              # its vocal sings through the dip: version 3 fills it
     row = sing_one_take(tmp_path, song)
-    assert row["scoring_version"] == "2"
+    assert row["scoring_version"] == "3"
+    assert saved_reference(tmp_path, row["id"]).scored[52:68].all()
+    saved_with(tmp_path, "2")
     assert not saved_reference(tmp_path, row["id"]).scored[52:68].any()
+    assert rescore_take(tmp_path, row["id"]).summary is not None
 
 
 def test_a_take_saved_before_the_scoring_version_keeps_its_stretches_and_its_score(tmp_path):
     song = song_with_a_dip(tmp_path)
     row = sing_one_take(tmp_path, song)
-    path = summary_path(tmp_path)
-    rows = list(csv.DictReader(open(path)))
-    for r in rows:
-        r["scoring_version"] = ""                                 # a row from before the column
-    with open(path, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        w.writeheader()
-        w.writerows(rows)
+    saved_with(tmp_path, "")                                      # a row from before the column
     assert saved_reference(tmp_path, row["id"]).scored[52:68].all()        # scored as it was: the dip filled
     assert rescore_take(tmp_path, row["id"]).summary is not None          # and it still re-scores
 

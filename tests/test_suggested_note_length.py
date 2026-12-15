@@ -89,9 +89,28 @@ def test_both_values_survive_a_reopen_and_a_file_of_the_old_format_keeps_its_val
 
 
 # --- the window: a new song opens at its suggestion, the singer's value is kept -----------------------------------------
-def open_song(qa, song):
+def open_song(qa, song, notes=True):
     qa.set("reference_box", "Melody")
+    if notes:
+        qa.set("notes_box", True)
     qa.set("song_box", song.meta.title)
+
+
+def test_without_notes_mode_choosing_a_song_reads_no_onsets_and_works_out_no_suggestion(tmp_path, monkeypatch):
+    from sing_pitch.reference import onsets
+
+    calls = []
+    real = onsets.detect_onsets
+    monkeypatch.setattr(onsets, "detect_onsets", lambda samples, sr: calls.append(1) or real(samples, sr))
+    song = singing_song(tmp_path, notes=QUICK, title="Quick")
+    with QA(tmp_path) as qa:
+        open_song(qa, song, notes=False)
+        assert calls == [] and qa.suggested_note_length_s() is None
+        assert Library(tmp_path).player_settings(song.id).load().suggested_min_note_s is None
+        qa.set("notes_box", True)                                      # Notes on: now, once
+        assert len(calls) == 1
+        assert qa.note_length_s() == qa.suggested_note_length_s() == 0.1
+        assert "0.1 s" in qa.text("note_length_label")
 
 
 def test_a_new_song_opens_at_its_suggestion_and_the_slider_marks_it(tmp_path):

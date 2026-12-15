@@ -191,15 +191,47 @@ class QA:
         self.window.timeline.seek_requested.emit(float(song_s))
         self._app.processEvents()
 
-    def drag_playhead(self, song_s: float) -> None:
-        """What grabbing the Timeline's playhead and dropping it at song_s does."""
-        self.window.timeline._playhead.setPos(float(song_s))
-        self.window.timeline._playhead_dropped()
+    def move_playhead(self, song_s: float) -> None:
+        """What grabbing the Timeline's playhead and moving it to song_s does, still held (not dropped)."""
+        line = self.window.timeline._playhead
+        line.moving = True
+        line.setPos(float(song_s))
+        line.sigDragged.emit(line)
         self._app.processEvents()
 
-    def preview_start(self) -> float | None:
-        """Song time the idle preview stands at: where Start would begin without a Section (None: no Melody preview)."""
-        return self.window.preview_start_s
+    def drag_playhead(self, song_s: float) -> None:
+        """What grabbing the Timeline's playhead, moving it to song_s and dropping it there does."""
+        self.move_playhead(song_s)
+        line = self.window.timeline._playhead
+        line.moving = False
+        line.sigPositionChangeFinished.emit(line)
+        self._app.processEvents()
+
+    def preview_at(self) -> float | None:
+        """Song time the idle preview stands at (None: no Melody preview). Start begins there when the singer moved it
+        (a click, a drag, the arrow keys, Listen) and no Section is set; a set Section's start wins, and a song silent at
+        its opening previews one second before its first sung note while Start begins at 0."""
+        return self.window.preview_at_s
+
+    @property
+    def paused(self) -> bool:
+        """The song (of a Take, a Listen or a replay) is paused."""
+        return self.window._paused
+
+    @property
+    def replaying(self) -> bool:
+        """A saved Take is being replayed on the plot."""
+        return self.window._replay is not None
+
+    def pass_index(self) -> int | None:
+        """The Pass of the loop playing (1 = the first; 0 without a loop); None with no song playing."""
+        backing = self.window._backing
+        return None if backing is None else backing.pass_index
+
+    def speed_ready(self, percent: int) -> bool:
+        """The chosen song's stems at this Speed are prepared and loaded: a Start or Listen at it begins at once."""
+        ready = self.window._speed_ready
+        return ready is not None and ready[:2] == (self.window.song_box.currentData(), percent)
 
     @property
     def listening(self) -> bool:

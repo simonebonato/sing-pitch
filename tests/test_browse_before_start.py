@@ -50,8 +50,7 @@ def midi_under_the_centre_line(qa):
 
 
 def lyrics_line(qa):
-    moment = qa.window._lyrics_view.current
-    return None if moment.line is None else moment.line.text
+    return qa.lyrics_shown()["line"]
 
 
 def no_take_ran(qa):
@@ -61,13 +60,13 @@ def no_take_ran(qa):
 # --- the preview moves ----------------------------------------------------------------------------------------------------
 def test_a_click_on_the_timeline_before_start_moves_the_preview_start_the_plot_the_lyrics_and_the_playhead(tmp_path, song):
     with browser(tmp_path, song) as qa:
-        assert qa.preview_start() == 0.0 and lyrics_line(qa) == "one two"
+        assert qa.preview_at() == 0.0 and lyrics_line(qa) == "one two"
         qa.seek(LEAD_S + NOTE_S + 0.1)                                      # inside the second note
-        assert qa.preview_start() == pytest.approx(LEAD_S + NOTE_S + 0.1)
+        assert qa.preview_at() == pytest.approx(LEAD_S + NOTE_S + 0.1)
         assert midi_under_the_centre_line(qa) == pytest.approx(MIDI[1], abs=0.2)
         assert qa.window.timeline.playhead_s == pytest.approx(LEAD_S + NOTE_S + 0.1)
         qa.seek(THIRD_LINE_S + 0.1)
-        assert qa.preview_start() == pytest.approx(THIRD_LINE_S + 0.1) and lyrics_line(qa) == "six seven"
+        assert qa.preview_at() == pytest.approx(THIRD_LINE_S + 0.1) and lyrics_line(qa) == "six seven"
         assert midi_under_the_centre_line(qa) == pytest.approx(MIDI[4], abs=0.2)
         qa.seek(SECOND_LINE_S + 0.1)
         assert lyrics_line(qa) == "three four five"                         # backwards too
@@ -77,24 +76,51 @@ def test_a_click_on_the_timeline_before_start_moves_the_preview_start_the_plot_t
 def test_dragging_the_playhead_before_start_moves_the_preview_where_it_is_dropped(tmp_path, song):
     with browser(tmp_path, song) as qa:
         qa.drag_playhead(THIRD_LINE_S + 0.1)
-        assert qa.preview_start() == pytest.approx(THIRD_LINE_S + 0.1)
+        assert qa.preview_at() == pytest.approx(THIRD_LINE_S + 0.1)
         assert lyrics_line(qa) == "six seven"
         assert midi_under_the_centre_line(qa) == pytest.approx(MIDI[4], abs=0.2)
         assert no_take_ran(qa)
+
+
+def test_while_the_playhead_is_dragged_before_start_the_preview_follows_it_live(tmp_path, song):
+    with browser(tmp_path, song) as qa:
+        qa.move_playhead(LEAD_S + NOTE_S + 0.1)                             # grabbed, moving, not dropped yet
+        assert qa.preview_at() == pytest.approx(LEAD_S + NOTE_S + 0.1)
+        assert midi_under_the_centre_line(qa) == pytest.approx(MIDI[1], abs=0.2)
+        assert qa.lyrics_shown()["line"] == "one two"
+        qa.move_playhead(THIRD_LINE_S + 0.1)
+        assert qa.preview_at() == pytest.approx(THIRD_LINE_S + 0.1)
+        assert qa.lyrics_shown()["line"] == "six seven"
+        assert qa.window.timeline.playhead_s == pytest.approx(THIRD_LINE_S + 0.1)      # the mouse is not fought
+        qa.drag_playhead(SECOND_LINE_S + 0.1)                               # ...and dropped
+        assert qa.preview_at() == pytest.approx(SECOND_LINE_S + 0.1)
+        assert qa.lyrics_shown()["line"] == "three four five"
+        assert no_take_ran(qa)
+
+
+def test_during_a_take_the_song_jumps_only_where_the_playhead_is_dropped(tmp_path, song):
+    with browser(tmp_path, song) as qa:
+        with qa.hub.held():                                                 # the clock stands: nothing plays meanwhile
+            qa.start_take()
+            qa.move_playhead(THIRD_LINE_S)
+            assert qa.window._backing.pending_seek_s() is None                # no jump while it is held
+            qa.drag_playhead(THIRD_LINE_S)
+            assert qa.window._backing.pending_seek_s() == pytest.approx(THIRD_LINE_S)    # the drop jumps
+        qa.stop_take()
 
 
 def test_the_arrow_keys_move_the_preview_five_seconds_and_stop_at_the_ends_of_the_song(tmp_path, song):
     with browser(tmp_path, song) as qa:
         duration = qa.window.timeline.duration_s
         qa.press("Right")
-        assert qa.preview_start() == pytest.approx(5.0)
+        assert qa.preview_at() == pytest.approx(5.0)
         assert lyrics_line(qa) == "six seven"
         qa.press("Right")
-        assert qa.preview_start() == pytest.approx(duration)                 # not past the end
+        assert qa.preview_at() == pytest.approx(duration)                 # not past the end
         qa.press("Left")
-        assert qa.preview_start() == pytest.approx(duration - 5.0)
+        assert qa.preview_at() == pytest.approx(duration - 5.0)
         qa.press("Left"), qa.press("Left")
-        assert qa.preview_start() == 0.0                                      # not before the start
+        assert qa.preview_at() == 0.0                                      # not before the start
         assert lyrics_line(qa) == "one two"
         assert no_take_ran(qa)
 
@@ -106,22 +132,22 @@ def test_browsing_does_nothing_outside_melody_and_a_new_song_starts_again_at_its
         qa.seek(3.0)
         qa.press("Right")
         qa.set("reference_box", "Melody")
-        assert qa.preview_start() == 0.0
+        assert qa.preview_at() == 0.0
         qa.seek(3.0)
-        assert qa.preview_start() == pytest.approx(3.0)
+        assert qa.preview_at() == pytest.approx(3.0)
         qa.set("song_box", other.meta.title)
-        assert qa.preview_start() == 0.0
+        assert qa.preview_at() == 0.0
         assert no_take_ran(qa)
 
 
 def test_a_click_after_a_take_browses_again(tmp_path, song):
     with browser(tmp_path, song) as qa:
         qa.start_take()
-        qa.wait(0.5)
+        qa.wait_until(lambda: qa.song_position() >= 0.5, timeout_s=30)
         qa.stop_take()
         taken = len(qa.takes())
         qa.seek(THIRD_LINE_S + 0.1)
-        assert qa.preview_start() == pytest.approx(THIRD_LINE_S + 0.1) and lyrics_line(qa) == "six seven"
+        assert qa.preview_at() == pytest.approx(THIRD_LINE_S + 0.1) and lyrics_line(qa) == "six seven"
         assert len(qa.takes()) == taken and not qa.running
 
 
@@ -150,9 +176,9 @@ def test_start_without_browsing_begins_at_the_song_start_as_before(tmp_path, son
 def test_with_a_section_set_start_begins_at_the_section_start_after_browsing_elsewhere(tmp_path, song):
     with browser(tmp_path, song) as qa:
         qa.mark_section(3.0, 5.0)
-        assert qa.preview_start() == pytest.approx(3.0)                      # a Section puts the preview at its start
+        assert qa.preview_at() == pytest.approx(3.0)                      # a Section puts the preview at its start
         qa.seek(6.0)
-        assert qa.preview_start() == pytest.approx(6.0)                      # browsing may go elsewhere
+        assert qa.preview_at() == pytest.approx(6.0)                      # browsing may go elsewhere
         with qa.hub.held():
             qa.click("button")
             assert qa.song_position() == pytest.approx(3.0, abs=0.01)        # Start still begins at the Section
@@ -166,7 +192,7 @@ def test_with_a_looping_section_start_is_the_first_pass_from_its_lead_in_after_b
         qa.seek(6.0)
         qa.start_take()
         qa.wait_until(lambda: qa.song_position() >= 1.5, timeout_s=30)
-        assert qa.window._backing.pass_index == 1 and qa.song_position() < 5.2       # not at 6.0
+        assert qa.pass_index() == 1 and qa.song_position() < 5.2       # not at 6.0
         qa.stop_take()
 
 
@@ -174,8 +200,8 @@ def test_moving_or_marking_a_section_moves_the_preview_to_it_again(tmp_path, son
     with browser(tmp_path, song) as qa:
         qa.seek(6.0)
         qa.mark_section(1.0, 2.0)
-        assert qa.preview_start() == pytest.approx(1.0)
+        assert qa.preview_at() == pytest.approx(1.0)
         qa.seek(6.0)
         qa.window.timeline.set_section(2.0, 4.0)                              # its edges dragged...
         qa.window.timeline.section_changed.emit(2.0, 4.0)                    # ...and dropped
-        assert qa.preview_start() == pytest.approx(2.0)
+        assert qa.preview_at() == pytest.approx(2.0)

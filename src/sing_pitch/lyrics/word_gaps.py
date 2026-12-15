@@ -1,6 +1,8 @@
-"""The WORD GAPS of a song's Lyrics: the song times between one word's end and the next word's start, where the singer
-is not singing. This is the input Melody's scored mask takes (reference/melody.py, scored_mask(word_gaps=)): an (n, 2)
-float64 array of (start, end) in original-tempo seconds, empty when there are none."""
+"""The WORD GAPS of a song's Lyrics: the song times between one word's end and the next word's start. The aligner ends
+a word at its last letter, so most of a Word gap is still sung: it does not say the singer stopped. Scoring version 2
+took them as an input of Melody's scored mask (reference/melody.py, scored_mask(word_gaps=)), and its Takes still
+replay that way; version 3 cuts Quiet dips from the vocal's level instead. An (n, 2) float64 array of (start, end) in
+original-tempo seconds, empty when there are none."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,7 +11,7 @@ import numpy as np
 
 from .store import Lyrics, load
 
-MIN_GAP_S = 0.1      # a shorter gap between two words is a consonant or a breath, not a pause
+MIN_GAP_S = 0.1      # a shorter Word gap is not counted (a consonant or a breath between two words)
 
 
 def word_gaps(lyrics: Lyrics | None) -> np.ndarray:

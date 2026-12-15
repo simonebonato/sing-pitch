@@ -41,8 +41,8 @@ COLUMNS = (
 # #41: ±25 cents, no Timing window, Notes mode frame by frame, see row_config; an empty timing_shift_ms = scored as #41
 # did, the closest reference within the Timing window per frame, not one timing shift per Phrase; an empty note_starts =
 # the Notes bars were cut at pitch changes alone, "lyrics" = also at the song's Lyrics' word and syllable starts, #93; an
-# empty scoring_version = a Melody Take's Unscored stretches were cut before word gaps (every short dip filled), "2" = a dip
-# in a Lyrics word gap is left Unscored, #97; see row_scoring).
+# empty scoring_version = a Melody Take's Unscored stretches were cut with every short dip filled, "2" = a dip in a Lyrics
+# Word gap left Unscored (#97), "3" = a Quiet dip of the vocal left Unscored; see row_scoring).
 
 GUIDE_STATES = ("off", "on", "mixed")
 
