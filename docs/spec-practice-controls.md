@@ -166,7 +166,7 @@ the centred plot. The bars come from one pure function of the reference line, it
 length (`reference/notes.py`): the scored frames are split into reference Phrases (pauses of 0.5 s or more), rounded
 to semitones, and any run shorter than the Minimum note length is merged into its nearer-pitched neighbour until none
 is left; each note takes the semitone held longest over its span (a slide E-F-F#-G held on G is a G, never the mean).
-The slider runs 0.1-4 s; its far end gives one note per Phrase. Unscored stretches stay unscored. In Notes mode the
+The slider runs 0.1-4 s in steps of 0.05 s; its far end gives one note per Phrase. A song opens at the length the singer set, else at the suggestion computed from its melody and note starts (the longest length from 0.1 to 0.3 s whose bars are within 64 cents of the reference line on average, `suggest_min_note_s`, kept in player.json as `suggested_min_note_s` beside the singer's `min_note_s` and marked on the slider), else at 0.15 s (#96). Unscored stretches stay unscored. In Notes mode the
 target is the note's semitone (the Octave shift applies as before), so live scoring, replay and re-score use the same
 bars and reproduce the numbers; the segmentation is cached per song and length.
 

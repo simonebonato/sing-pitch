@@ -17,7 +17,7 @@ import numpy as np
 
 from .. import __version__
 from ..config import DEFAULT_TOLERANCE_CENTS, ScoreConfig
-from ..library.player_settings import DEFAULT_MIN_NOTE_S
+from ..library.player_settings import LEGACY_MIN_NOTE_S
 from ..lyrics.note_starts import note_starts_from
 from ..pitch import PitchFrame
 from ..reference import Key, Melody, NearestNote, Reference
@@ -92,7 +92,7 @@ def row_config(row: dict) -> ScoreConfig:
 
 def row_notes(row: dict) -> tuple[str, float | None]:
     """(note_mode, min_note_s) of a table row: ("on", length) for a Notes-mode Take (length math.inf when its cell is
-    "phrase": one note per Phrase; a lost or unreadable length reads as DEFAULT_MIN_NOTE_S, the mode is kept), else
+    "phrase": one note per Phrase; a lost or unreadable length reads as LEGACY_MIN_NOTE_S, the mode is kept), else
     ("off", None); rows saved before these columns read as off."""
     if row.get("note_mode") != "on":
         return "off", None
@@ -102,7 +102,7 @@ def row_notes(row: dict) -> tuple[str, float | None]:
     try:
         return "on", float(cell)
     except ValueError:
-        return "on", DEFAULT_MIN_NOTE_S
+        return "on", LEGACY_MIN_NOTE_S
 
 
 def _length_cell(record: TakeRecord) -> str | float:

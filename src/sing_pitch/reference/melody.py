@@ -10,7 +10,7 @@ from ..library.ports import ReferenceLine
 from ..music import A4_MIDI
 from ..config import A4_HZ
 from .base import Target
-from .notes import Note, note_line, segment_notes
+from .notes import SUGGEST_SETTINGS, Note, note_line, segment_notes, suggest_min_note_s
 
 _NOTES_CACHE: dict[tuple, list[Note]] = {}     # (song, line digest, Minimum note length, note starts) -> its notes
 _NOTES_CACHE_MAX = 64
@@ -166,6 +166,20 @@ class Melody:
             notes = _NOTES_CACHE[key] = segment_notes(self._t, self._midi, self.scored, min_note_s,
                                                                 note_starts=starts)
         return NotesMelody(self, float(min_note_s), notes, starts, source)
+
+    def fingerprint(self, note_starts=None) -> str:
+        """What the Notes segmentation of this line is a function of (the line, the scored frames, the note starts): it
+        changes when the reference is extracted again, the scoring changes or the note starts do."""
+        return hashlib.sha1(np.ascontiguousarray(self._t).tobytes() + np.ascontiguousarray(self._line_midi).tobytes()
+                            + np.packbits(self.scored).tobytes() + _clean_starts(note_starts).tobytes()
+                            + repr(SUGGEST_SETTINGS).encode()).hexdigest()[:16]
+
+    def suggested_min_note_s(self, note_starts=None) -> float | None:
+        """The suggested Minimum note length of this song (notes.suggest_min_note_s): the longest length whose bars still
+        follow the reference line within SUGGEST_MAX_CENTS, a multiple of 0.05 s. A pure function of the line and the
+        note starts (as Melody.notes takes them); None when nothing is scored. Always from the line itself, so it is the
+        same on a NotesMelody."""
+        return suggest_min_note_s(self._t, self._line_midi, self.scored, _clean_starts(note_starts))
 
     def _shifted(self, j: np.ndarray, song_t: np.ndarray, lag_s) -> np.ndarray:
         """The frame a voice lag_s late (negative: early) answers at song time song_t, whose own nearest frame j is

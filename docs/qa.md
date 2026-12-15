@@ -98,6 +98,7 @@ with QA(home, mic="songs/x/vocals.wav", time_scale=1.0) as qa:   # mic="echo" is
   `note_length_slider`, `section_box`, `loop_box`, `replay_button`, `calibrate_button`, `summary_label`, `timeline`,
   `plot_widget`, ...
 - Idle browsing (#92): `seek(s)` and `press("Left"/"Right")` before Start move the preview; `drag_playhead(s)` drops the playhead; `preview_start()` reads where the preview stands.
+- Minimum note length (#96): `note_length_s()` reads the slider, `suggested_note_length_s()` the length it marks as the song's suggestion (None: no mark).
 - Time: `app_time()`, `wait(seconds)`, `wait_until(condition, timeout_s)`; both in app time.
 - Takes: `start_take(at_s=None)`, `stop_take()`, `pause()`, `seek(song_s)`, `mark_section(start_s, end_s)`,
   `running`.

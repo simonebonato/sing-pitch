@@ -201,6 +201,17 @@ class QA:
         """Song time the idle preview stands at: where Start would begin without a Section (None: no Melody preview)."""
         return self.window.preview_start_s
 
+    def note_length_s(self) -> float:
+        """The Minimum note length the slider is at, in seconds (math.inf: one note per Phrase)."""
+        return self.window._note_length()
+
+    def suggested_note_length_s(self) -> float | None:
+        """The length the slider marks as the song's suggestion (None: no mark)."""
+        from .ui.main_window import length_of_slider
+
+        mark = self.window.note_length_slider.suggested_value
+        return None if mark is None else length_of_slider(mark)
+
     def mark_section(self, start_s: float, end_s: float) -> None:
         """What a drag across the Timeline from start_s to end_s does: the unsaved mark."""
         self.window.timeline.section_marked.emit(float(start_s), float(end_s))
