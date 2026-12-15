@@ -135,6 +135,28 @@ Measured on Zombie and Music To My Eyes (the aligner re-run in a QA copy, 2026-1
 to 403, 304, 249, 153 on Music To My Eyes (+8 to +14 %). Most word starts fall where the pitch changes anyway; the new
 bars are the repeated syllables on one pitch.
 
+### Onsets of the voice (#95)
+
+The Lyrics do not split every word, and some songs have no Lyrics. For those the note starts also come from the voice:
+`reference/onsets.py` finds the **onsets** of the separated vocal, the moments its level (150 Hz to 5 kHz, a frame every
+10 ms) climbs at least 5 dB above the lowest level of the 60 ms before. A held note, vibrato and a fading tail do not
+climb; a word, a syllable and a "do, do, do" on one pitch do. Pure numpy, no model: about 0.08 s per minute of song
+(Zombie 5 min: 0.4 s, Music To My Eyes 3.3 min: 0.3 s, measured under load 6), computed once, the first time the song's
+Notes bars are drawn, and kept in the song's folder as `onsets.npz` (with the detector version and the vocal's size and
+time, so a re-import or a new detector computes them again). Never while a Take runs: the preview computes them, and
+Start and the Take read the cache.
+
+`with_voice` (lyrics/note_starts.py) joins the two. The Lyrics' starts stay as they are. An onset within 0.1 s of one is
+that start, and an onset inside a line the Lyrics trust but between its words is dropped (the Lyrics say nobody sings
+there). An onset inside a word adds a cut. Where the Lyrics do not know (no Lyrics, a "mismatch", a skipped or doubtful
+line) every onset is a note start. The Take records the source in its `note_starts` column: `lyrics` (Takes of #93: the
+Lyrics alone, still replayed that way), `voice`, `lyrics+voice`, or empty (pitch alone).
+
+How well it agrees with the aligned Lyrics (no ground truth for the notes is available, so this is agreement, not
+accuracy): 61 % (Music To My Eyes) and 75 % (Zombie) of the Lyrics word starts have an onset within 0.1 s, and 67 % and
+71 % of the later syllable starts of a word do. About half of the onsets are at no word start (sung vowels re-attacked,
+breaths, bleed), and most of those merge away at the Minimum note length.
+
 ## lyrics.json
 
 Song times in original-tempo seconds (they hold at any Speed), like `sections.json`. A skipped line keeps its text
