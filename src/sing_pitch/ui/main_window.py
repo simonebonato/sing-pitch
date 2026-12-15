@@ -328,6 +328,7 @@ class MainWindow(QtWidgets.QWidget):
         self._idle_melody: Melody | None = None      # the Melody the controls ask for (song, Notes): what the preview shows
         self._previewing = False                     # the plot shows the Melody preview (no Take, no replay)
         self._preview_clock: LinearClock | None = None   # the preview's: song time = view time + where it stands
+        self._stopped_clock: SongClock | None = None     # the Take's draw clock, kept after Stop while its plot is (#109)
         self._idle_octave = 0                        # the Octave shift the preview is drawn at (no frames to say)
         self._length_set_by_singer = False            # the singer moved the Minimum note length slider on this song
         self._browsed_to_s: float | None = None      # where the singer moved the preview (click, drag, arrow keys,
@@ -2090,6 +2091,7 @@ class MainWindow(QtWidgets.QWidget):
         finished." beside them when it ran out."""
         self._timer.stop()
         numbers = self._take_numbers(self._replay_take_id)
+        self._stopped_clock = self._replay_clock        # the plot stays as the replay left it: its axis too (#109)
         self._replay = self._replay_clock = self._replay_take_id = self._replay_tolerance = None
         self._replay_paused_at = None
         self.pause_button.setEnabled(False)
@@ -2253,6 +2255,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def _show_melody(self, reference: Reference, latency_s: float, octave_k: int = 0) -> None:
         self._previewing, self._preview_clock, self._idle_octave = False, None, 0     # a preview sets these after
+        self._stopped_clock = None
         self._melody = reference if reference.kind == "melody" else None
         self._show_lyrics_of(self._melody, reread=False)   # Start and replays: no disk read when already held
         self._melody_latency = latency_s
@@ -2349,6 +2352,7 @@ class MainWindow(QtWidgets.QWidget):
             record, error = self._runner.stop(), None
             self._backing = None
             self.tick(drain_only=True)
+            self._stopped_clock = self._runner.draw_clock    # the plot stays as the Take left it: its axis too (#109)
         except Exception as exc:        # the worker thread crashed: the Take is lost, say why
             record, error = None, str(exc)    # the text, not exc: a local holding it is a cycle via its traceback
         self._backing = None
@@ -2510,7 +2514,8 @@ class MainWindow(QtWidgets.QWidget):
         Take's own song times, else song time + latency."""
         if self._runner is not None and self._runner.song_clock is not None:
             return self._runner.draw_clock               # on the plot's axis (LiveRunner.drain, #63)
-        return self._replay_clock or self._preview_clock or LinearClock(self._melody_latency)
+        return (self._replay_clock or self._preview_clock or self._stopped_clock     # a stopped Take's plot, kept
+                or LinearClock(self._melody_latency))                                 # until a control is touched
 
     def _fold(self, clock: SongClock | None = None) -> PauseFold:
         """Voice time <-> the plot's view time: the draw clock's pauses folded away, so the plot stands still while the

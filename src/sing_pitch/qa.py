@@ -299,6 +299,16 @@ class QA:
         return dict(voice_t=voice_t, voice_midi=voice_midi, reference_x=ref_x, reference_midi=ref_midi,
                     now=w._now_line.value(), x_range=tuple(w._plot.viewRange()[0]))
 
+    def axis_labels(self) -> list[tuple[float, str]]:
+        """The plot's x-axis tick labels as drawn now: (view time of the tick, its m:ss label), left to right."""
+        w = self.window
+        axis = w._plot.getAxis("bottom")
+        lo, hi = w._plot.viewRange()[0]
+        out = []
+        for spacing, values in axis.tickValues(lo, hi, max(axis.width(), 1.0)):
+            out += zip(values, axis.tickStrings(values, 1.0, spacing))
+        return sorted((float(v), label) for v, label in out)
+
     def lyrics_shown(self) -> dict:
         """What the Lyrics row shows now: the line's text (None: no line), the index of the word lit (-1: none yet,
         the number of words: all sung) and whether the line is only coming up (shown dim, nothing lit)."""
