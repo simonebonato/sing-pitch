@@ -241,6 +241,24 @@ class QA:
         return dict(voice_t=voice_t, voice_midi=voice_midi, reference_x=ref_x, reference_midi=ref_midi,
                     now=w._now_line.value(), x_range=tuple(w._plot.viewRange()[0]))
 
+    def lyrics_shown(self) -> dict:
+        """What the Lyrics row shows now: the line's text (None: no line), the index of the word lit (-1: none yet,
+        the number of words: all sung) and whether the line is only coming up (shown dim, nothing lit)."""
+        m = self.window._lyrics_view.current
+        return dict(line=None if m.line is None else m.line.text, word=m.word, upcoming=m.upcoming)
+
+    def song_heard(self, at: float | None = None) -> float | None:
+        """The song time in the headphones now (or at hub time `at`, a hub.now() read earlier), from the fake output's
+        own record of which frame it played when (one output latency ago, as display_error_s reads it): the truth the
+        window's song clock is measured against. None without a Melody Take or while the song is paused."""
+        w = self.window
+        runner, backing = w._runner, w._backing
+        if runner is None or backing is None:
+            return None
+        out_latency = runner._latency_s - getattr(runner._source, "latency_s", 0.0)
+        frame = self.hub.output_frame_at((self.hub.now() if at is None else at) - out_latency)
+        return None if frame is None else backing.song_log.song_time(frame / self.hub.sample_rate)
+
     def display_error_s(self) -> float | None:
         """Song time the window puts under the centre line minus the song time heard at that same moment (#49). The
         window redraws first; then the now-line is worked out once more, exactly as a redraw does, between two reads of

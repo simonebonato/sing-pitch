@@ -2413,6 +2413,10 @@ class MainWindow(QtWidgets.QWidget):
             self._show_speed_hint()
         self._health_tick(tick_started)
         if not self._t:
+            # No voice frame yet (the tracker's look-ahead), but the song already plays: the Lyrics row shows the
+            # playhead's song time from Start on, not the idle preview's line (#91).
+            if self._backing is not None and not drain_only:
+                self._lyrics_view.show_at(self.timeline.playhead_s)
             return
         fold = self._fold()
         t, midi = fold.to_view(np.fromiter(self._t, float)), np.fromiter(self._midi, float)
