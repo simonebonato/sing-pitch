@@ -96,6 +96,8 @@ class Playback(Protocol):
 
     def set_speed(self, speed: float, backing=None, vocal=None) -> None: ...
 
+    def set_start(self, song_s: float) -> None: ...      # the song begins here (browsed to, or a Section's start)
+
 
 class LiveTake:
     """One Take, fed chunk by chunk. Drive from ONE thread. song_clock: see TakeEngine."""

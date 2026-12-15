@@ -319,6 +319,8 @@ class MainWindow(QtWidgets.QWidget):
         self._previewing = False                     # the plot shows the Melody preview (no Take, no replay)
         self._preview_clock: LinearClock | None = None   # the preview's: song time = view time + where Start would begin
         self._idle_octave = 0                        # the Octave shift the preview is drawn at (no frames to say)
+        self._preview_start_s: float | None = None   # where the singer moved the preview (click, drag, arrow keys); None =
+                                                     # not moved: the Section start, else the song's own first sung spot
         self._keep_plot = False                      # Stop and the end of a replay leave the plot as it is
         self._replay_tolerance: float | None = None  # a replay's: the Tolerance its Take was saved with (else the slider's)
         self._note_tally: NoteTally | None = None   # Notes mode per note: the running Take's (or replay's) notes
@@ -370,7 +372,7 @@ class MainWindow(QtWidgets.QWidget):
         self.section_box = eliding_combo(8)
         self.section_box.setFocusPolicy(QtCore.Qt.NoFocus)
         self.section_box.setToolTip("Drag across the timeline to mark a Section; drag its edges to adjust it")
-        self.section_box.currentIndexChanged.connect(self._section_chosen)
+        self.section_box.currentIndexChanged.connect(self._section_picked)
         self.section_name_edit = QtWidgets.QLineEdit()
         self.section_name_edit.setPlaceholderText("Section name")
         self.section_name_edit.setMinimumWidth(SECTION_NAME_MIN_W)    # the others give way, not this (#53)
@@ -514,7 +516,7 @@ class MainWindow(QtWidgets.QWidget):
             keep_room.setRetainSizeWhenHidden(True)       # the notice row keeps its height with or without the notice
             w.setSizePolicy(keep_room)
         self.reference_box.currentTextChanged.connect(self._reference_changed)
-        self.song_box.currentIndexChanged.connect(self._preview_song)
+        self.song_box.currentIndexChanged.connect(self._song_picked)
         self._reference_changed()
         self.button = QtWidgets.QPushButton("Start")
         self.button.clicked.connect(self.toggle)
@@ -846,6 +848,11 @@ class MainWindow(QtWidgets.QWidget):
             lyrics.setVisible(False)
             self.plot_widget.setMinimumHeight(self._plot_min_h + self._timeline_room)
 
+    def _song_picked(self, *_) -> None:
+        """Another song: the preview starts again at its own start, wherever the last one had been browsed to."""
+        self._preview_start_s = None
+        self._preview_song()
+
     def _preview_song(self, *_) -> None:
         """Idle with Melody chosen: the Timeline shows the chosen song's reference melody. Not while a Take runs."""
         if self._runner is not None or self._replay is not None:
@@ -877,13 +884,7 @@ class MainWindow(QtWidgets.QWidget):
             return
         octave_k = self._octave_setting().k
         self._show_melody(melody, 0.0, octave_k)
-        span = self.timeline.section
-        start = span[0] if span is not None else 0.0
-        if span is None:                                # a song that is silent for its first seconds: show where it sings
-            t, midi = melody.midi_line()
-            sung = np.flatnonzero(np.isfinite(midi))
-            if len(sung) and not (np.isfinite(midi[(t >= -PAST_S) & (t <= FUTURE_S)])).any():
-                start = max(0.0, float(t[sung[0]]) - 1.0)
+        start = self._preview_start(melody)
         self._preview_clock = LinearClock(-start)
         self._previewing, self._idle_octave = True, octave_k
         self._verdicts, self._verdict_eras, self._note_tally, self._pending_cuts = {}, [], None, []
@@ -893,7 +894,8 @@ class MainWindow(QtWidgets.QWidget):
         self._dots.setData([], [])
         self._set_now(0.0)
         self._draw_melody(0.0)
-        self._lyrics_view.show_at(start)                # the line Start would begin on
+        self._lyrics_view.show_at(start)                # the line at the preview
+        self.timeline.set_playhead(start)
         axis = self._plot.getAxis("bottom")
         axis.picture = None                             # the x range is the same: the song times on it are not
         axis.update()
@@ -901,10 +903,54 @@ class MainWindow(QtWidgets.QWidget):
         if np.isfinite(seen).any():
             self._set_y(float(np.nanmedian(seen)))      # where the previewed stretch is, shown as the Take would
 
+    @property
+    def preview_start_s(self) -> float | None:
+        """The song time the idle Melody preview stands at (None: no Melody preview to stand anywhere). The one piece of
+        state idle browsing moves: a click, a drag or an arrow key sets it (browse), and so does a Section (back to its
+        start). What a later playback reads to play from and moves as it plays."""
+        melody = self._idle_melody if self.reference_box.currentText() == "Melody" else None
+        return None if melody is None else self._preview_start(melody)
+
+    def _preview_start(self, melody: Melody) -> float:
+        """Where the preview stands: where the singer moved it, else the Section's start, else the song's start (a song
+        silent for its first seconds: one second before it first sings, so the plot shows something)."""
+        if self._preview_start_s is not None:
+            return self._preview_start_s
+        span = self.timeline.section
+        if span is not None:
+            return span[0]
+        t, midi = melody.midi_line()
+        sung = np.flatnonzero(np.isfinite(midi))
+        if len(sung) and not (np.isfinite(midi[(t >= -PAST_S) & (t <= FUTURE_S)])).any():
+            return max(0.0, float(t[sung[0]]) - 1.0)
+        return 0.0
+
+    def _begins_at(self) -> float:
+        """Where a Melody Start without a loop begins: a set Section's start, else where the singer browsed to, else
+        the song's start."""
+        span = self.timeline.section
+        if span is not None:
+            return span[0]
+        return 0.0 if self._preview_start_s is None else self._preview_start_s
+
+    def _can_browse(self) -> bool:
+        """Idle with Reference = Melody and a song chosen: a click, a drag or an arrow key moves the preview."""
+        return (self._runner is None and self._replay is None and self._idle_melody is not None
+                and self.reference_box.currentText() == "Melody")
+
+    def _browse(self, song_s: float) -> None:
+        """Idle: move the preview (plot, Lyrics, playhead) to song_s. Starts no Take and scores nothing."""
+        if not self._can_browse():
+            return
+        self._preview_start_s = min(max(0.0, float(song_s)), self.timeline.duration_s)
+        self._show_preview()
+
     def seek(self, song_s: float) -> None:
         """Jump the running Melody Take's song to song_s (a click on the Timeline). A jump closes the Take. Inside a
-        looping Section it starts the next Pass there and the loop goes on; anywhere else it ends the loop."""
+        looping Section it starts the next Pass there and the loop goes on; anywhere else it ends the loop. With no
+        Take running it moves the idle preview instead (_browse)."""
         if self._backing is None:
+            self._browse(song_s)
             return
         inside = bool(self._backing.seek(song_s))    # the Transport's decision, on its fitted loop: inside, the next
         if not inside:                                 # Pass starts there
@@ -945,6 +991,11 @@ class MainWindow(QtWidgets.QWidget):
         except StopIteration:
             return None
 
+    def _section_picked(self, *_) -> None:
+        """The singer picked a Section in the box: the preview goes to it."""
+        self._preview_start_s = None
+        self._section_chosen()
+
     def _section_chosen(self, *_) -> None:
         section = self._chosen_section()
         self.timeline.set_section(*((None,) if section is None else (section.start_s, section.end_s)))
@@ -975,6 +1026,7 @@ class MainWindow(QtWidgets.QWidget):
             return
         store.set_mark(start_s, end_s)
         self.timeline.set_section(start_s, end_s)
+        self._preview_start_s = None                       # the preview goes to the new Section
         self._forget_overwrite()
         self._forget_section_message()
         self.section_name_edit.setText("")                 # the name belonged to the previous mark
@@ -991,6 +1043,7 @@ class MainWindow(QtWidgets.QWidget):
         if store is None:
             return
         self._forget_overwrite()
+        self._preview_start_s = None                       # the preview goes to the Section's new start
         if name is None:
             store.set_mark(start_s, end_s)
         else:
@@ -1230,10 +1283,13 @@ class MainWindow(QtWidgets.QWidget):
         self.jump_by(JUMP_S)
 
     def jump_by(self, seconds: float) -> None:
-        if self._backing is not None:
-            pending = getattr(self._backing, "pending_seek_s", lambda: None)()   # a jump not yet applied: start from it
-            base = self._backing.position_s() if pending is None else pending
-            self.seek(max(0.0, base + seconds))
+        if self._backing is None:
+            if self._can_browse():
+                self._browse(self.preview_start_s + seconds)
+            return
+        pending = getattr(self._backing, "pending_seek_s", lambda: None)()   # a jump not yet applied: start from it
+        base = self._backing.position_s() if pending is None else pending
+        self.seek(max(0.0, base + seconds))
 
     @property
     def _paused(self) -> bool:
@@ -1968,6 +2024,8 @@ class MainWindow(QtWidgets.QWidget):
                 backing.set_gains(*self._gains())
                 if self._loop() is not None:                 # the Take starts on the Section's Lead-in, as Pass 1
                     backing.set_loop(self._loop())
+                elif (begin := self._begins_at()) > 0:       # else at a set Section's start, or where he browsed to
+                    backing.set_start(begin)
                 if stems is not None:
                     backing.set_speed(percent / 100, *stems)
                 self._speed_playing = percent

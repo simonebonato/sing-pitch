@@ -83,7 +83,7 @@ _Avoid_: zone, tolerance
 
 **Tolerance**:
 How far from the target pitch still counts as in tune, set by Simone (±10 to ±100 cents, default ±25); it sets the green Band, and yellow reaches twice the Tolerance.
-The plot shows it as a soft band of the Melody's blue around the Melody line (and the note bars), broken where the line is, with no band on the Guide lines; it grows and shrinks with the slider, and a replay shows the Tolerance its Take was saved with. With Melody and a song chosen the plot already shows the Melody preview (the reference around where Start would begin, with the band) before any Take, so the band follows the slider while Simone sets it.
+The plot shows it as a soft band of the Melody's blue around the Melody line (and the note bars), broken where the line is, with no band on the Guide lines; it grows and shrinks with the slider, and a replay shows the Tolerance its Take was saved with. With Melody and a song chosen the plot already shows the Melody preview (the reference around where Start would begin, with the band) before any Take, so the band follows the slider while Simone sets it. A click or a drag on the Timeline and the arrow keys move that preview (and its Lyrics line) to another time before Start; a Take then begins where the preview stands, or at the Section's start when a Section is set.
 _Avoid_: range, threshold, leniency
 
 **Timing window**:
