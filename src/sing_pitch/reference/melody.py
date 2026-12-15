@@ -145,14 +145,16 @@ class Melody:
         unscored[inside] = ~self.scored[j][inside]
         return midi, unscored
 
-    def notes(self, min_note_s: float, note_starts=None) -> NotesMelody:
+    def notes(self, min_note_s: float, note_starts=None, source: str | None = None) -> NotesMelody:
         """This Melody in Notes mode at the given Minimum note length (notes.PER_PHRASE: one note per Phrase).
 
         note_starts: the NOTE STARTS, a sorted array of song times (s) where the singer starts a new word or syllable
         (lyrics.note_starts.note_starts gives the Lyrics'); None or empty: none known, the notes follow the pitch alone.
         A cut is allowed at each of them even where the pitch does not change (see notes.py), so syllables repeated on
         one pitch are separate bars. Sorted and deduplicated here, so any array of times will do. The segmentation is a
-        pure function of the line, the length and the note starts, cached per song, line, length and note starts."""
+        pure function of the line, the length and the note starts, cached per song, line, length and note starts.
+        source: where the note starts come from, a label the Take records ("lyrics", "voice", "lyrics+voice"; see
+        lyrics/note_starts.py); None = "lyrics" when there are any (a caller that does not say)."""
         starts = _clean_starts(note_starts)
         digest = hashlib.sha1(np.ascontiguousarray(self._t).tobytes() + np.ascontiguousarray(self._midi).tobytes()
                               + np.packbits(self.scored).tobytes()).hexdigest()
@@ -163,7 +165,7 @@ class Melody:
                 _NOTES_CACHE.pop(next(iter(_NOTES_CACHE)))
             notes = _NOTES_CACHE[key] = segment_notes(self._t, self._midi, self.scored, min_note_s,
                                                                 note_starts=starts)
-        return NotesMelody(self, float(min_note_s), notes, starts)
+        return NotesMelody(self, float(min_note_s), notes, starts, source)
 
     def _shifted(self, j: np.ndarray, song_t: np.ndarray, lag_s) -> np.ndarray:
         """The frame a voice lag_s late (negative: early) answers at song time song_t, whose own nearest frame j is
@@ -242,17 +244,21 @@ class NotesMelody(Melody):
 
     _interpolate: ClassVar[bool] = False
 
-    def __init__(self, melody: Melody, min_note_s: float, notes: list[Note], note_starts=None):
+    def __init__(self, melody: Melody, min_note_s: float, notes: list[Note], note_starts=None, source: str | None = None):
         super().__init__(melody.line, melody.song_id, melody.scored)
         self.min_note_s = min_note_s
         self.note_starts = _clean_starts(note_starts)      # the song times the notes were cut at besides the pitch
+        self.note_start_source = ("lyrics" if len(self.note_starts) else "") if source is None else source if len(
+            self.note_starts) else ""                      # what a Take records as note_starts: where they come from
         self.note_list = notes
         self._midi, self._note_index = note_line(len(self._t), self.scored, notes)
 
-    def notes(self, min_note_s: float, note_starts=None) -> NotesMelody:
-        """Another Minimum note length on the same line; note_starts=None keeps this one's (an empty array drops them)."""
+    def notes(self, min_note_s: float, note_starts=None, source: str | None = None) -> NotesMelody:
+        """Another Minimum note length on the same line; note_starts=None keeps this one's, and their source (an empty
+        array drops them)."""
+        keep = note_starts is None
         return Melody(self.line, self.song_id, self.scored).notes(
-            min_note_s, self.note_starts if note_starts is None else note_starts)
+            min_note_s, self.note_starts if keep else note_starts, self.note_start_source if keep else source)
 
     def _target_at(self, j: int, line_midi: float, midi: float | None = None) -> Target:
         return Target(float(self._midi[j]), line_midi=line_midi, note=int(self._note_index[j]))

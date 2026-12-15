@@ -210,7 +210,7 @@ def test_the_bars_drawn_are_the_melodys_notes_and_each_has_one_verdict(tmp_path)
         assert len(saved_reference(tmp_path, row["id"]).note_list) == 3      # a replay or re-score has the same bars
 
 
-def test_a_song_without_lyrics_keeps_one_bar_and_a_take_records_no_note_starts(tmp_path):
+def test_a_song_without_lyrics_and_one_held_note_keeps_one_bar_and_a_take_records_the_voice_as_its_source(tmp_path):
     song = singing_song(tmp_path, notes=ZOMBIE, tail_s=1.0)
     with QA(tmp_path, mic="echo", time_scale=APP_SPEED) as qa:
         qa.set("reference_box", "Melody")
@@ -221,4 +221,4 @@ def test_a_song_without_lyrics_keeps_one_bar_and_a_take_records_no_note_starts(t
         qa.start_take()
         qa.wait_until(lambda: (qa.scored_position() or 0) > 1.0, timeout_s=20)
         qa.stop_take()
-        assert qa.takes()[-1]["note_starts"] == ""
+        assert qa.takes()[-1]["note_starts"] == "voice"      # since #95 the vocal's onsets are the note starts: one attack
