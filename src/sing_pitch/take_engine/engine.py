@@ -245,4 +245,5 @@ class TakeEngine:
             min_note_s=getattr(self._reference, "min_note_s", None),
             config=self._config,
             note_starts="lyrics" if len(getattr(self._reference, "note_starts", ())) else "",
+            scoring_version=str(getattr(self._reference, "scoring_version", "")),
         )

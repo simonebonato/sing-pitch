@@ -72,6 +72,7 @@ class TakeRecord:
     min_note_s: float | None = None     # Notes mode: the Minimum note length (math.inf = one note per Phrase)
     config: ScoreConfig = DEFAULT_SCORE_CONFIG   # how it was scored: Tolerance, Timing window, Notes per note (#41)
     note_starts: str = ""               # Notes mode: "lyrics" = the bars were also cut at the Lyrics' note starts (#93)
+    scoring_version: str = ""           # Melody: the scoring that cut its Unscored stretches ("2" = word gaps, #97); "" = none
 
     @property
     def tolerance_cents(self) -> float:
