@@ -16,6 +16,7 @@ from ..lyrics.store import LyricLine, Lyrics
 LEAD_S = 0.4            # a line is shown this long before its first word, so the eye is there in time
 HOLD_S = 1.2            # ...and kept this long after its last word, unless the next line starts
 UPCOMING_S = 4.0        # in a pause, the next line shows (dim) when it starts within this
+QUIET_LIT_S = 1.0       # the vocal quiet longer than this is a pause, whatever the word times say (#110)
 SUNG = QtGui.QColor("#f2f2f2")
 NOW = QtGui.QColor("#f7d046")            # the word being sung
 AHEAD = QtGui.QColor("#8a8a8a")
@@ -35,11 +36,37 @@ class Moment:
     next: LyricLine | None
 
 
-def moment(lyrics: Lyrics | None, song_s: float) -> Moment:
+def moment(lyrics: Lyrics | None, song_s: float, quiet=()) -> Moment:
+    """quiet: (start, end) song times where the song's separated vocal is quiet (Melody.quiet_spans). Once it has been
+    quiet for QUIET_LIT_S, nobody sings: no word is lit, as in a pause between lines (the aligner places where a word
+    starts, and the row lights the last word started, so a word before an instrumental gap stayed lit through it, #110)."""
     if lyrics is None:
         return Moment(None, -1, False, None)
-    placed = sorted((ln for ln in lyrics.lines if not ln.skipped and ln.start_s is not None),
-                    key=lambda ln: ln.start_s)                 # the editor can move a line past the next one
+    m = _moment(lyrics, song_s)
+    lit = m.line is not None and not m.upcoming and 0 <= m.word < len(m.line.words)
+    if not lit or not any(a + QUIET_LIT_S <= song_s < b for a, b in quiet):
+        return m                                     # nothing lit (a line's lead-in, all sung): as it was
+    ahead = next((w.start_s for w in m.line.words if w.start_s is not None and w.start_s > song_s), None)
+    line, nxt = (m.line, m.next) if ahead is not None else (m.next, _after(lyrics, m.next))
+    due = ahead if ahead is not None else None if line is None else line.start_s
+    if line is None or due - song_s > UPCOMING_S:
+        return Moment(None, -1, False, None)
+    return Moment(line, -1, True, nxt)
+
+
+def _placed(lyrics: Lyrics) -> list[LyricLine]:
+    return sorted((ln for ln in lyrics.lines if not ln.skipped and ln.start_s is not None),
+                  key=lambda ln: ln.start_s)                 # the editor can move a line past the next one
+
+
+def _after(lyrics: Lyrics, line: LyricLine | None) -> LyricLine | None:
+    placed = _placed(lyrics)
+    i = next((k for k, ln in enumerate(placed) if ln is line), None)
+    return None if i is None or i + 1 >= len(placed) else placed[i + 1]
+
+
+def _moment(lyrics: Lyrics, song_s: float) -> Moment:
+    placed = _placed(lyrics)
     for i, ln in enumerate(placed):
         nxt = placed[i + 1] if i + 1 < len(placed) else None
         until = ln.end_s + HOLD_S if nxt is None else min(ln.end_s + HOLD_S, nxt.start_s - LEAD_S)
@@ -72,6 +99,7 @@ class LyricsStrip(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self._lyrics: Lyrics | None = None
+        self._quiet: list[tuple[float, float]] = []      # where the song's vocal is quiet (Melody.quiet_spans)
         self._last_s: float | None = None
         self._moment = Moment(None, -1, False, None)
         self._big, self._small = QtGui.QFont(self.font()), QtGui.QFont(self.font())
@@ -92,9 +120,12 @@ class LyricsStrip(QtWidgets.QWidget):
     def current(self) -> Moment:
         return self._moment
 
-    def set_lyrics(self, lyrics: Lyrics | None) -> None:
-        """The chosen song's Lyrics (None: it has none): shown from the next show_at()."""
+    def set_lyrics(self, lyrics: Lyrics | None, quiet=None) -> None:
+        """The chosen song's Lyrics (None: it has none) and where its vocal is quiet (None: the same song, edited: as
+        before): shown from the next show_at()."""
         self._lyrics = lyrics
+        if quiet is not None:
+            self._quiet = list(quiet)
         self._moment = Moment(None, -1, False, None)
         if self._last_s is not None:
             self.show_at(self._last_s)            # edited lyrics show at once, even with the song standing still
@@ -111,7 +142,7 @@ class LyricsStrip(QtWidgets.QWidget):
 
     def show_at(self, song_s: float) -> None:
         self._last_s = song_s
-        m = moment(self._lyrics, song_s)
+        m = moment(self._lyrics, song_s, self._quiet)
         if m != self._moment:
             self._moment = m
             self.update()

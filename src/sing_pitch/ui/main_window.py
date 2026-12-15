@@ -2239,7 +2239,7 @@ class MainWindow(QtWidgets.QWidget):
             return
         if not reread and melody is not None and self._lyrics_song is not None                 and self._lyrics_song[0] == melody.song_id:
             return
-        lyrics, key = None, None
+        lyrics, key, quiet = None, None, []
         if melody is not None:
             try:
                 song_dir = Library(self._home).get(melody.song_id).dir
@@ -2248,10 +2248,11 @@ class MainWindow(QtWidgets.QWidget):
                 if key == self._lyrics_song:
                     return
                 lyrics = self._editing_lyrics_of(melody.song_id) or lyrics_store.load(song_dir)
+                quiet = melody.quiet_spans() if lyrics is not None else []     # no word lit over a gap (#110)
             except Exception:           # a song or a lyrics.json that cannot be read: no Lyrics, the rest works
                 lyrics = None
         self._lyrics_song = key
-        self._lyrics_view.set_lyrics(lyrics)
+        self._lyrics_view.set_lyrics(lyrics, quiet)
 
     def _show_melody(self, reference: Reference, latency_s: float, octave_k: int = 0) -> None:
         self._previewing, self._preview_clock, self._idle_octave = False, None, 0     # a preview sets these after

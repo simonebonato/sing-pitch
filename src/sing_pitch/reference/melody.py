@@ -24,6 +24,7 @@ SCORING_VERSION = 3       # 1: every short dip filled (to #96). 2: a dip in a Ly
 QUIET_DB = 20.0           # a Quiet dip: the vocal this many dB under the singing around it...
 QUIET_AROUND_S = 1.0      # ...the median level of the reliable frames within this of the dip
 MIN_QUIET_S = 0.05        # a quiet moment shorter than this inside a dip is a stop consonant, not a Quiet dip
+QUIET_SPAN_S = 1.0        # a Lyrics word stops being lit once the vocal has been quiet longer than this (#110)
 MIN_SCORED_S = 0.12       # a reliable run shorter than this is a blip: too short to judge a voice against
 INTERP_MAX_STEP = 1.0     # semitones: two neighbouring frames closer than this are read between (a glide, vibrato)
 
@@ -178,6 +179,22 @@ class Melody:
         hop = self._tolerance / 1.5
         return [(float(self._t[a] - hop / 2), float(self._t[b - 1] + hop / 2))
                 for a, b, scored in _runs(self.scored) if not scored]
+
+    def quiet_spans(self, longer_than_s: float = QUIET_SPAN_S) -> list[tuple[float, float]]:
+        """(start, end) in song time of every stretch longer than longer_than_s where the separated vocal is quiet: QUIET_DB
+        or more under the song's singing (the median level of its reliable frames), the Quiet dip measure taken over the
+        whole song, since a long instrumental gap has no singing within QUIET_AROUND_S of its middle. The Lyrics row lights
+        no word there (#110). None without a vocal level (vocal_db, scoring version 3) or reliable frames."""
+        if self.vocal_db is None or not len(self._t):
+            return []
+        level = np.asarray(self.vocal_db, dtype=np.float64)
+        reliable = _reliable(self.line, MIN_CONFIDENCE)
+        if not reliable.any():
+            return []
+        quiet = level <= float(np.median(level[reliable])) - QUIET_DB
+        hop = self._tolerance / 1.5
+        spans = [(float(self._t[a] - hop / 2), float(self._t[b - 1] + hop / 2)) for a, b, q in _runs(quiet) if q]
+        return [(a, b) for a, b in spans if b - a > longer_than_s]
 
     def midi_line(self) -> tuple[np.ndarray, np.ndarray]:
         """(song time, MIDI) of the line, NaN where unscored: what the live view draws."""
