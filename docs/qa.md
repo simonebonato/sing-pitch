@@ -102,7 +102,9 @@ with QA(home, mic="songs/x/vocals.wav", time_scale=1.0) as qa:   # mic="echo" is
 - Takes: `start_take(at_s=None)`, `stop_take()`, `pause()`, `seek(song_s)`, `mark_section(start_s, end_s)`,
   `running`.
 - State: `song_position()`, `summary()`, `takes()` (takes.csv rows), `plot_data()` (voice line, reference line,
-  now-line, x range), `screenshot(path)`.
+  now-line, x range), `lyrics_shown()` (the Lyrics row's line, lit word, coming up or not), `song_heard(at=None)`
+  (the song time in the headphones by the fake output's own record: the truth the window's clocks are checked
+  against), `screenshot(path)`.
 - Audio health: every Stop appends a row to `<home>/audio_health.csv` (`sing_pitch.audio_health`): lost output blocks
   and mic chunks with their time, steps back and spikes of the stamps, anchors, stamp jitter p50/p99 (20 us bins),
   block sizes, device names, reported latencies, tick p50/p99, window size changes. `audio_health.read(home)` reads it.

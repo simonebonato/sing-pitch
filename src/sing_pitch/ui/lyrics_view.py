@@ -43,7 +43,8 @@ def moment(lyrics: Lyrics | None, song_s: float) -> Moment:
     for i, ln in enumerate(placed):
         nxt = placed[i + 1] if i + 1 < len(placed) else None
         until = ln.end_s + HOLD_S if nxt is None else min(ln.end_s + HOLD_S, nxt.start_s - LEAD_S)
-        if ln.start_s - LEAD_S <= song_s < max(until, ln.end_s):
+        sung = ln.end_s if nxt is None else min(ln.end_s, nxt.start_s)    # a line still sung is kept, but gives way
+        if ln.start_s - LEAD_S <= song_s < max(until, sung):              # once the next line starts (#91)
             return Moment(ln, _word_at(ln, song_s), False, nxt)
         if song_s < ln.start_s - LEAD_S:
             if ln.start_s - song_s <= UPCOMING_S:

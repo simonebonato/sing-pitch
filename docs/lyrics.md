@@ -85,12 +85,17 @@ With Reference: Melody, a row between the plot and the Timeline shows:
 - **the next line** under it, smaller.
 
 A song without `lyrics.json` shows a one-line hint there instead. The line shows 0.4 s before its first word, so the
-eye is there in time. It stays until the next one is due, or 1.2 s after its last word. In a pause, the next line
+eye is there in time. It stays until the next one is due, or 1.2 s after its last word; a line whose last word is still sung stays
+past that, but never past the next line's first word (#91). In a pause, the next line
 comes up dimmed when it starts within 4 s. Skipped lines are never shown. Doubtful lines are drawn in italics and
 dimmed: the words are right, the times may not be.
 
 It follows the song heard, the one under the now-line, the same time as the Timeline's playhead, so it is right at any
-Speed, after a jump, in a loop and in a replay. Before Start it shows the line where Start would begin.
+Speed, after a jump, in a loop and in a replay. Before Start it shows the line where Start would begin; from Start on it
+shows the playhead's song time, also before the tracker's first voice frame (#91: until then it kept that line, 2 s
+off for the first ~0.1 s of a Pass whose Lead-in starts before the Section). `tests/test_lyrics_follow_the_song_heard.py`
+holds every line on screen within 0.3 s of when it is due on the song heard by the fake output, over a whole song, at
+Speed 70 %, through pauses and jumps, across loop Passes and in a replay.
 
 The row has a fixed height and asks for no width. It is shown and hidden with the Timeline, and its height is counted
 in the Timeline's room (`MainWindow._show_timeline`). So the window's minimum size is the same in every state, which
