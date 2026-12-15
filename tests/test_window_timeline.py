@@ -63,9 +63,10 @@ def test_clicking_the_timeline_jumps_the_running_song_and_moves_the_playhead(qtb
     win, backings = running_window(qtbot, tmp_path, mic_seconds=0.0)
     win.show()
     qtbot.waitExposed(win)
-    win.seek(7.0)                                          # nothing runs yet: ignored
+    win.seek(1.5)                                          # nothing runs yet: it moves the preview (#92), seeks nothing
+    assert win.preview_start_s == 1.5
     win.toggle()
-    assert backings[0].calls == []
+    assert backings[0].calls == [] and backings[0].start_s == 1.5      # the song begins there: no jump
     win.timeline.seek_requested.emit(20.5)                 # what a click on the strip emits
     assert backings[0].calls == [("seek", 20.5)] and win.timeline.playhead_s == 20.5
     win.tick()

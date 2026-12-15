@@ -191,6 +191,16 @@ class QA:
         self.window.timeline.seek_requested.emit(float(song_s))
         self._app.processEvents()
 
+    def drag_playhead(self, song_s: float) -> None:
+        """What grabbing the Timeline's playhead and dropping it at song_s does."""
+        self.window.timeline._playhead.setPos(float(song_s))
+        self.window.timeline._playhead_dropped()
+        self._app.processEvents()
+
+    def preview_start(self) -> float | None:
+        """Song time the idle preview stands at: where Start would begin without a Section (None: no Melody preview)."""
+        return self.window.preview_start_s
+
     def mark_section(self, start_s: float, end_s: float) -> None:
         """What a drag across the Timeline from start_s to end_s does: the unsaved mark."""
         self.window.timeline.section_marked.emit(float(start_s), float(end_s))

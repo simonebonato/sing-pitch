@@ -126,7 +126,14 @@ he does not play guitar while using it.
     the song start, else a second before the first sung note when the song opens in silence), at the Octave setting (Auto =
     shift 0), with the band on it. It is redrawn when the Tolerance, Octave, Notes, Minimum note length, song, Reference or
     Section changes; it has no voice, no scoring and no timer. Stop and the end of a replay leave the plot as it was until
-    one of those is touched. The Timeline ignores clicks while stopped, as before.
+    one of those is touched.
+    **Browsing before Start (#92):** in the same state a click on the Timeline, a drop of its playhead and the arrow keys
+    (5 s, stopping at the song's ends) move the preview, with its Lyrics line and playhead, to that time. Where the
+    preview stands is one piece of state (`MainWindow.preview_start_s`; QA `preview_start()`): the time browsed to, until
+    a Section is chosen, marked or edited (back to its start) or another song is chosen (back to its own start). Start
+    begins there: at a set Section's start (a looping Section from its Lead-in, as before), else at the browsed time, else
+    at the song start (a song that opens in silence still starts at 0 for Start; only the preview shows the first sung
+    spot). Browsing starts no Take, saves nothing and scores nothing; outside Melody the clicks and keys do nothing.
   - **Timing window (Melody, QA #44):** each Phrase gets one timing shift, how late (+) or early (−) the voice is,
     searched from −100 to +100 ms in 10 ms steps. It is chosen together with the Phrase's Octave shift, in one search:
     the pair (k, shift) whose Reference, the line at song time − shift plus 12 k, gives the smallest median absolute
