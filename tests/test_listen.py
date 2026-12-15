@@ -75,7 +75,46 @@ def test_listening_scores_nothing_and_saves_no_take_through_a_whole_listen(tmp_p
         assert nothing_was_taken(qa) and not (tmp_path / "takes.csv").exists()
         assert streams_open(qa) == 0
         assert qa.widget("listen_button").text() == "Listen"
-        assert qa.preview_at() == pytest.approx(qa.window.timeline.duration_s, abs=0.5)
+        assert qa.preview_at() == 0.0                           # back where that Listen began (#108)
+
+
+# --- Listen to the song's end (#108) ---------------------------------------------------------------------------------------
+def test_a_listen_that_reaches_the_end_puts_the_preview_back_where_it_began_so_start_gives_a_take(tmp_path, song):
+    with browser(tmp_path, song) as qa:
+        began = THIRD_LINE_S + 0.1
+        qa.seek(began)
+        qa.click("listen_button")
+        qa.wait_until(lambda: not qa.listening, timeout_s=90)   # the song ends and Listen with it
+        assert qa.preview_at() == pytest.approx(began)
+        assert qa.window.timeline.playhead_s == pytest.approx(began)
+        assert lyrics_line(qa) == "six seven"                   # the row is at the preview again
+        assert qa.summary() == ""                               # no stale "Stopped listening at <the end>"
+        with qa.hub.held():
+            qa.click("button")
+            assert qa.running and qa.song_position() == pytest.approx(began, abs=0.01)
+        qa.stop_take()
+
+
+def test_listen_again_after_it_reached_the_end_plays_from_where_the_first_began(tmp_path, song):
+    with browser(tmp_path, song) as qa:
+        began = THIRD_LINE_S + 0.1
+        qa.seek(began)
+        qa.click("listen_button")
+        qa.wait_until(lambda: not qa.listening, timeout_s=90)
+        with qa.hub.held():
+            qa.click("listen_button")
+            assert qa.listening and qa.song_position() == pytest.approx(began, abs=0.01)
+            assert qa.summary() == "Listening... Space or Stop to stop."
+        qa.press("Space")
+
+
+def test_a_listen_begun_at_the_very_end_puts_the_preview_back_at_the_songs_opening(tmp_path, song):
+    with browser(tmp_path, song) as qa:
+        qa.seek(qa.window.timeline.duration_s)                  # a click at the Timeline's far right
+        qa.click("listen_button")
+        qa.wait_until(lambda: not qa.listening, timeout_s=90)
+        assert qa.preview_at() == 0.0 and lyrics_line(qa) == "one two"
+        assert qa.summary() == ""
 
 
 def test_space_stops_listening_and_the_preview_stays_where_the_song_stopped(tmp_path, song):

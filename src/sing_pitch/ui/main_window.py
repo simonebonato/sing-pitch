@@ -69,6 +69,7 @@ REFERENCE_TEXT = {"nearest": "Nearest note", "key": "Key", "melody": "Melody"}  
 SPEED_PRESETS = (70, 85, 100)    # the buttons beside the Speed box
 SPEED_DEBOUNCE_MS = 400   # +/- pressed several times: stretch only the Speed he stops on
 END_GRACE_S = 1.0     # Melody: keep listening this long after the Backing ends
+AT_END_S = 1.0        # a Listen begun this close to the song's end that plays to the end goes back to the song's opening
 JUMP_S = 5.0          # the arrow keys jump this far
 DRAW_STEP_S = 0.01    # the reference line is drawn at this resolution on the voice clock
 HALF_RANGE = 12      # semitones shown above and below the centre (4 s of a song spans up to ~20)
@@ -333,6 +334,8 @@ class MainWindow(QtWidgets.QWidget):
                                                      # Listen); None = not moved: see _preview_at
         self._keep_plot = False                      # Stop and the end of a replay leave the plot as it is
         self._listening = False                      # Listen is playing the song (self._backing is its player, no Take)
+        self._listen_began_s = 0.0                   # where the running Listen began: the preview goes back there when
+                                                     # the song plays to its end (#108)
         self._listen_timer = QtCore.QTimer(self)
         self._listen_timer.setTimerType(QtCore.Qt.PreciseTimer)
         self._listen_timer.timeout.connect(self._listen_tick)
@@ -1387,6 +1390,7 @@ class MainWindow(QtWidgets.QWidget):
             return
         self._speed_playing = percent
         self._backing, self._listening = backing, True
+        self._listen_began_s = self.preview_at_s
         self._playhead_hold = (0.0, 0.0)
         for w in self._listen_locked():
             w.setEnabled(False)
@@ -1410,11 +1414,16 @@ class MainWindow(QtWidgets.QWidget):
             backing.set_speed(percent / 100, *stems)
         return backing
 
-    def _stop_listen(self) -> None:
+    def _stop_listen(self, at_the_end: bool = False) -> None:
         """End Listen. The preview stays where the song stopped (the Start of a Take begins there, or at the Section's start
-        when a Section is set)."""
+        when a Section is set). A Listen that played to the song's end (at_the_end) puts the preview back where it began,
+        or at the song's opening when it began at the end, and clears the status line: a preview parked at the end would
+        leave Start nothing to sing and Listen nothing to play (#108)."""
         if not self._listening:
             return
+        if at_the_end:
+            began = self._listen_began_s
+            self._browsed_to_s = began if began < self.timeline.duration_s - AT_END_S else None
         self._listen_timer.stop()
         backing, self._backing, self._listening = self._backing, None, False
         try:
@@ -1428,6 +1437,9 @@ class MainWindow(QtWidgets.QWidget):
         self._show_loop()
         self._show_preview()
         self._sync_listen_button()
+        if at_the_end:
+            self.summary_label.setText("")
+            return
         at = self._browsed_to_s or 0.0
         self.summary_label.setText(f"Stopped listening at {int(at // 60)}:{at % 60:04.1f}.")
 
@@ -1454,8 +1466,7 @@ class MainWindow(QtWidgets.QWidget):
             self._listen_timer.stop()
             return
         if getattr(backing, "finished", False) and backing.position_s() > backing.duration_s + END_GRACE_S:
-            self._listen_at(self.timeline.duration_s)
-            self._stop_listen()                 # the song is over
+            self._stop_listen(at_the_end=True)  # the song is over
             return
         self._listen_at(self._held_or_heard(self._heard_song_s(backing)))
         self._show_pause()
