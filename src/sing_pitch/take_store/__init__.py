@@ -18,6 +18,7 @@ import numpy as np
 from .. import __version__
 from ..config import DEFAULT_TOLERANCE_CENTS, ScoreConfig
 from ..library.player_settings import DEFAULT_MIN_NOTE_S
+from ..lyrics.note_starts import note_starts_of_song
 from ..pitch import PitchFrame
 from ..reference import Key, Melody, NearestNote, Reference
 from ..take_engine import AUTO, LEGACY, OctaveSetting, TakeRecord, linear_song_times, pinned, score_take
@@ -29,7 +30,7 @@ COLUMNS = (
     "tendency", "steadiness_cents", "lowest_note", "highest_note", "n_voiced_frames", "n_scored_frames",
     "duration_s", "out_of_key_count", "latency_offset_s", "app_version", "section_name", "pass_index",
     "guide_vocal", "guide_gain", "speed_pct", "octave_mode", "note_mode", "min_note_s", "tolerance_cents",
-    "timing_window_s", "note_scoring", "timing_shift_ms",
+    "timing_window_s", "note_scoring", "timing_shift_ms", "note_starts",
 )
 # Columns added after the first release go at the END; a table with an older header is rewritten with the new one
 # on the next save, its old rows left empty in the new columns (no Section = not a Pass; an empty guide_vocal /
@@ -37,7 +38,8 @@ COLUMNS = (
 # Takes were scored before Octave shift per Phrase, and they re-score that way, see row_octave; an empty note_mode =
 # scored against the line, see row_notes; an empty tolerance_cents / timing_window_s / note_scoring = scored as before
 # #41: ±25 cents, no Timing window, Notes mode frame by frame, see row_config; an empty timing_shift_ms = scored as #41
-# did, the closest reference within the Timing window per frame, not one timing shift per Phrase).
+# did, the closest reference within the Timing window per frame, not one timing shift per Phrase; an empty note_starts =
+# the Notes bars were cut at pitch changes alone, "lyrics" = also at the song's Lyrics' word and syllable starts, #93).
 
 GUIDE_STATES = ("off", "on", "mixed")
 
@@ -136,6 +138,7 @@ def _row(record: TakeRecord) -> dict:
         "note_scoring": "note" if record.config.notes_per_note else "frame",
         # per Phrase: always a number (0 when nothing was shifted), so the cell also says how it was scored
         "timing_shift_ms": "" if not record.config.timing_per_phrase else round(s.timing_shift_ms or 0.0, 1),
+        "note_starts": record.note_starts,
     }
 
 
@@ -256,11 +259,15 @@ def _reference_for(row: dict, home: Path) -> Reference:
         from ..library import Library
 
         try:
-            melody = Melody.from_song(Library(home).get(row["song_id"]))
+            song = Library(home).get(row["song_id"])
+            melody = Melody.from_song(song)
         except KeyError as e:
             raise ValueError(f"song {row['song_id']!r} of this Take is no longer in the library") from e
         mode, length = row_notes(row)
-        return melody.notes(length) if mode == "on" else melody     # a Notes Take is scored against its bars
+        if mode != "on":
+            return melody
+        starts = note_starts_of_song(song.dir) if row.get("note_starts") == "lyrics" else None
+        return melody.notes(length, starts)       # a Notes Take is scored against its bars, cut as it was
     raise ValueError(f"re-scoring a {row['reference']} Take needs its Reference")
 
 
@@ -328,6 +335,7 @@ def rescore_take(
         pass_index=int(row["pass_index"]) if row.get("pass_index") else None,
         guide_vocal=guide_vocal, guide_gain=guide_gain, speed_pct=speed_pct,
         note_mode=note_mode, min_note_s=min_note_s, config=config,
+        note_starts=("lyrics" if len(getattr(reference, "note_starts", ())) else "") if given else row.get("note_starts") or "",
     )
     if write:
         _write_rows(summary_path(home), [_row(record) if r["id"] == take_id else r for r in rows])

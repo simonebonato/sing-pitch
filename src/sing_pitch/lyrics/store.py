@@ -10,7 +10,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 LYRICS = "lyrics.json"
-FORMAT = 1
+FORMAT = 2                # 2: words carry syllable_starts_s. A format 1 file is still read: word starts only
+READABLE = (1, FORMAT)
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,8 @@ class LyricWord:
     text: str                 # as shown, punctuation included
     start_s: float | None     # None: no letter the aligner hears (a "-" or a number), or the line is skipped
     end_s: float | None
+    syllable_starts_s: tuple[float, ...] = ()   # where each syllable starts (the aligner's placement of its first letter,
+                                                # the first equals start_s); () = not known (format 1, a hand-spread line)
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,12 @@ def load(song_dir: Path) -> Lyrics | None:
     if not path.exists():
         return None
     d = json.loads(path.read_text(encoding="utf-8"))
-    if d.get("format") != FORMAT:
+    if d.get("format") not in READABLE:
         return None
-    lines = [LyricLine(**{**ln, "words": [LyricWord(**w) for w in ln["words"]]}) for ln in d.pop("lines")]
+    d["format"] = FORMAT                      # a format 1 file is a format 2 file with no syllables
+    lines = [LyricLine(**{**ln, "words": [_word(w) for w in ln["words"]]}) for ln in d.pop("lines")]
     return Lyrics(lines=lines, **d)
+
+
+def _word(w: dict) -> LyricWord:
+    return LyricWord(**{**w, "syllable_starts_s": tuple(w.get("syllable_starts_s") or ())})

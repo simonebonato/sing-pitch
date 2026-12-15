@@ -7,7 +7,13 @@ Minimum note length is merged into a neighbour (the one nearer in pitch; ties: t
 is left that short, or the Phrase is one note; two neighbours left on the same semitone become one note. A note's semitone is the one held longest over its frames (time-weighted
 mode, ties to the one sung first), never the mean: a slide E-F-F#-G held on G is a G. Notes never cross a Phrase, and an
 Unscored stretch inside a note stays unscored (only scored frames take the note's semitone). PER_PHRASE (the far end of
-the slider) gives one note per Phrase."""
+the slider) gives one note per Phrase.
+
+Note starts (#93): song times, a sorted array, where the singer starts a new word or syllable (the Lyrics', see
+lyrics/note_starts.py). A cut is allowed at each of them, so syllables repeated on one pitch become separate notes; a
+segment between two cuts that is shorter than the Minimum note length is a blip and merges as any other (so a start a
+few ms off the pitch change leaves the bar where the pitch changed). Without note starts the notes are those of a pitch
+line alone, exactly as before."""
 from __future__ import annotations
 
 import heapq
@@ -52,10 +58,11 @@ def _merge(a: dict[int, int], b: dict[int, int]) -> dict[int, int]:
     return out
 
 
-def _phrase_notes(semis: np.ndarray, min_frames: float) -> list[tuple[int, int, int]]:
-    """(first, last + 1, semitone) in positions of one Phrase's frame list. Segments sit in a linked list and the
-    shortest is found with a heap (stale entries skipped), so a long Phrase of many short runs costs n log n."""
-    edges = np.flatnonzero(np.diff(semis)) + 1
+def _phrase_notes(semis: np.ndarray, min_frames: float, cuts=()) -> list[tuple[int, int, int]]:
+    """(first, last + 1, semitone) in positions of one Phrase's frame list. cuts: the positions (inside the Phrase,
+    never 0) where a note start allows a cut even on the same semitone. Segments sit in a linked list and the shortest
+    is found with a heap (stale entries skipped), so a long Phrase of many short runs costs n log n."""
+    edges = np.union1d(np.flatnonzero(np.diff(semis)) + 1, np.asarray(cuts, dtype=np.int64))
     starts = np.concatenate([[0], edges]).tolist()
     ends = np.concatenate([edges, [len(semis)]]).tolist()
     n = len(starts)
@@ -66,6 +73,8 @@ def _phrase_notes(semis: np.ndarray, min_frames: float) -> list[tuple[int, int, 
             total = _merge(total, h)
         return [(0, len(semis), _mode(total))]
     mode = [_mode(h) for h in hist]
+    cut_at = set(int(c) for c in cuts)
+    held = [a in cut_at for a in starts]            # the segment begins at a note start: it stays apart from an equal
     prev = list(range(-1, n - 1))
     nxt = list(range(1, n + 1))
     stamp = [0] * n
@@ -98,9 +107,9 @@ def _phrase_notes(semis: np.ndarray, min_frames: float) -> list[tuple[int, int, 
         j = min(options, key=lambda j: (abs(mode[j] - mode[i]), -(ends[j] - starts[j]), j))   # left first on a tie
         lo, hi = min(i, j), max(i, j)
         join(lo, hi)
-        if nxt[lo] < n and mode[lo] == mode[nxt[lo]]:   # a blip merged away: the held note on either side of it is
-            join(lo, nxt[lo])                           # one note again
-        if prev[lo] >= 0 and mode[prev[lo]] == mode[lo]:
+        if nxt[lo] < n and mode[lo] == mode[nxt[lo]] and not held[nxt[lo]]:   # a blip merged away: the held note on
+            join(lo, nxt[lo])                           # either side of it is one note again (unless a note start
+        if prev[lo] >= 0 and mode[prev[lo]] == mode[lo] and not held[lo]:   # sits between them)
             lo = prev[lo]
             join(lo, nxt[lo])
         heapq.heappush(heap, (ends[lo] - starts[lo], starts[lo], lo, stamp[lo]))
@@ -111,18 +120,23 @@ def _phrase_notes(semis: np.ndarray, min_frames: float) -> list[tuple[int, int, 
     return out
 
 
-def segment_notes(t, midi, scored, min_note_s: float, phrase_gap_s: float = PHRASE_GAP_S) -> list[Note]:
+def segment_notes(t, midi, scored, min_note_s: float, phrase_gap_s: float = PHRASE_GAP_S, note_starts=()) -> list[Note]:
     """The notes of a reference line. t: frame times (s); midi: reference MIDI per frame; scored: the scored mask (the
-    rest are Unscored stretches); min_note_s: the Minimum note length, PER_PHRASE for one note per Phrase."""
+    rest are Unscored stretches); min_note_s: the Minimum note length, PER_PHRASE for one note per Phrase; note_starts:
+    song times (s) where a new word or syllable starts, which may cut a note where the pitch does not change."""
     t = np.asarray(t, dtype=np.float64)
     midi = np.asarray(midi, dtype=np.float64)
     ok = np.asarray(scored, dtype=bool) & np.isfinite(midi)
     hop = float(np.median(np.diff(t))) if len(t) > 1 else 0.01
     min_frames = round(min_note_s / hop) if math.isfinite(min_note_s) else math.inf     # whole frames, as scored_mask
+    starts = np.asarray(note_starts, dtype=np.float64).ravel()
+    starts = starts[np.isfinite(starts)]
+    frame_of_start = np.searchsorted(t, starts - hop / 2) if len(starts) else np.zeros(0, dtype=np.int64)
     notes = []
     for idx in _phrases(t, ok, phrase_gap_s):
         semis = np.round(midi[idx]).astype(np.int64)
-        for a, b, semi in _phrase_notes(semis, min_frames):
+        cuts = np.searchsorted(idx, frame_of_start[(frame_of_start > idx[0]) & (frame_of_start <= idx[-1])])
+        for a, b, semi in _phrase_notes(semis, min_frames, cuts):
             notes.append(Note(int(idx[a]), int(idx[b - 1]) + 1, semi))
     return notes
 
