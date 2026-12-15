@@ -93,11 +93,12 @@ with QA(home, mic="songs/x/vocals.wav", time_scale=1.0) as qa:   # mic="echo" is
   use 4).
 - Widgets: `names()`, `widget(name)`, `click(name)`, `set(name, value)` (combo text, check box, slider, spin box,
   line edit), `press(key)` (`"Space"`, `"Left"`, `"Right"`, `"L"`, `"+"`, `"-"`), `text(name)`. Each public widget's
-  objectName is its MainWindow attribute name: `button` (Start/Stop), `pause_button`, `reference_box`, `song_box`,
+  objectName is its MainWindow attribute name: `button` (Start/Stop), `listen_button`, `pause_button`, `reference_box`, `song_box`,
   `key_box`, `drone_box`, `guide_box`, `guide_slider`, `backing_slider`, `speed_box`, `octave_box`, `notes_box`,
   `note_length_slider`, `section_box`, `loop_box`, `replay_button`, `calibrate_button`, `summary_label`, `timeline`,
   `plot_widget`, ...
 - Idle browsing (#92): `seek(s)` and `press("Left"/"Right")` before Start move the preview; `drag_playhead(s)` drops the playhead; `preview_start()` reads where the preview stands.
+- Listen (#94): `click("listen_button")` starts and stops it, `listening` says whether it plays; the playhead is `window.timeline.playhead_s` and the Lyrics line `window._lyrics_view.current`. `qa.hub._outputs` counts the Backings playing.
 - Time: `app_time()`, `wait(seconds)`, `wait_until(condition, timeout_s)`; both in app time.
 - Takes: `start_take(at_s=None)`, `stop_take()`, `pause()`, `seek(song_s)`, `mark_section(start_s, end_s)`,
   `running`.

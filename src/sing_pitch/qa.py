@@ -201,6 +201,11 @@ class QA:
         """Song time the idle preview stands at: where Start would begin without a Section (None: no Melody preview)."""
         return self.window.preview_start_s
 
+    @property
+    def listening(self) -> bool:
+        """Listen is playing the song (no Take: nothing scored or saved)."""
+        return self.window._listening
+
     def mark_section(self, start_s: float, end_s: float) -> None:
         """What a drag across the Timeline from start_s to end_s does: the unsaved mark."""
         self.window.timeline.section_marked.emit(float(start_s), float(end_s))
