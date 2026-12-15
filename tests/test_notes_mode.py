@@ -294,17 +294,17 @@ def test_the_controls_name_the_length_and_lock_during_a_take(qtbot, tmp_path):
 
 
 def test_dragging_the_length_slider_only_moves_the_label_until_it_is_released(qtbot, tmp_path):
-    win, song, _ = notes_window(qtbot, tmp_path, 6, start=False)
+    win, song, _ = notes_window(qtbot, tmp_path, 8, start=False)    # 0.4 s: not the song's suggestion, so setting it is a change
     previews = []
     win._preview_song = lambda *_: previews.append(1)          # the test's own spy (not on a window method slot)
     win.note_length_slider.setSliderDown(True)
-    for v in (8, 10, 12):
+    for v in (10, 12, 14):
         win.note_length_slider.setValue(v)
-    assert win.note_length_label.text() == "0.6 s" and previews == []              # the label follows live
-    assert Library(tmp_path).player_settings(song.id).load().min_note_s == 0.3     # nothing saved or reloaded yet
+    assert win.note_length_label.text() == "0.7 s" and previews == []              # the label follows live
+    assert Library(tmp_path).player_settings(song.id).load().min_note_s == 0.4     # nothing saved or reloaded yet
     win.note_length_slider.setSliderDown(False)                                    # released
     assert previews == [1]
-    assert Library(tmp_path).player_settings(song.id).load().min_note_s == 0.6
+    assert Library(tmp_path).player_settings(song.id).load().min_note_s == 0.7
 
 
 def test_the_notes_controls_are_locked_during_a_replay_and_the_preview_follows_them_afterwards(qtbot, tmp_path):
