@@ -11,16 +11,15 @@ time its Notes bars are drawn and kept in the song's folder (onsets.npz). It run
 when a Take is replayed or re-scored, never while a Take is running."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
-from ..library.library import VOCALS
+from .vocal_cache import cached_from_vocal
 
 ONSETS = "onsets.npz"
-VERSION = 1                 # bump when the detector changes: a cache of another version is computed again
+VERSION = 2                 # bump when the detector changes (2: the cache moved to vocal_cache.py, same detector)
 
 HOP_S = 0.010               # a level every 10 ms, the reference line's frame
 WINDOW_S = 0.032
@@ -78,33 +77,10 @@ def detect_onsets(samples, sr: int) -> np.ndarray:
 
 def onsets_of_song(song_dir: Path) -> np.ndarray:
     """The onsets of the song in this folder, from its cache (onsets.npz) or, the first time, from its vocal, which is
-    then cached. The cache holds the version of the detector and the vocal's size and modification time, so another
-    vocal in the folder (a re-import) or another detector computes them again. Empty when the vocal cannot be read."""
-    song_dir = Path(song_dir)
-    vocal = song_dir / VOCALS
-    try:
-        stat = vocal.stat()
-        key = np.array([VERSION, stat.st_size, stat.st_mtime_ns], dtype=np.int64)
-    except OSError:
-        return np.zeros(0)
-    try:
-        with np.load(song_dir / ONSETS) as f:
-            if np.array_equal(f["key"], key):
-                return np.asarray(f["times"], dtype=np.float64)
-    except Exception:                                            # absent, cut off, not an npz: computed again
-        pass
-    try:
-        import soundfile as sf
+    then cached (vocal_cache.py: a re-import or another detector VERSION computes them again). Empty when the vocal
+    cannot be read."""
+    return cached_from_vocal(song_dir, ONSETS, VERSION, _detect)
 
-        samples, sr = sf.read(str(vocal), dtype="float32", always_2d=True)
-        times = detect_onsets(samples, sr)
-    except Exception:
-        return np.zeros(0)
-    tmp = song_dir / (ONSETS + ".tmp")
-    try:
-        with open(tmp, "wb") as f:
-            np.savez(f, key=key, times=times)
-        os.replace(tmp, song_dir / ONSETS)
-    except OSError:                                              # a folder that cannot be written still gets its bars
-        tmp.unlink(missing_ok=True)
-    return times
+
+def _detect(samples: np.ndarray, sr: int) -> np.ndarray:
+    return detect_onsets(samples, sr)                            # looked up at call time: a test may count the calls
