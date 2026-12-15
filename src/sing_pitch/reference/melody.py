@@ -9,6 +9,7 @@ import numpy as np
 from ..library.ports import ReferenceLine
 from ..music import A4_MIDI
 from ..config import A4_HZ
+from ..lyrics.word_gaps import word_gaps_of_song
 from .base import Target
 from .notes import SUGGEST_SETTINGS, Note, note_line, segment_notes, suggest_min_note_s
 
@@ -17,6 +18,7 @@ _NOTES_CACHE_MAX = 64
 
 MIN_CONFIDENCE = 0.3      # RMVPE activation below this = reference unreliable (04-rmvpe notes)
 FILL_GAP_S = 0.3          # a dip shorter than this between two reliable frames is an s, t or breath, not a stretch
+SCORING_VERSION = 2       # 1: every short dip filled (to #96). 2: a dip in a Lyrics word gap is left Unscored (#97)
 MIN_SCORED_S = 0.12       # a reliable run shorter than this is a blip: too short to judge a voice against
 INTERP_MAX_STEP = 1.0     # semitones: two neighbouring frames closer than this are read between (a glide, vibrato)
 
@@ -31,24 +33,43 @@ def _runs(flags: np.ndarray) -> list[tuple[int, int, bool]]:
 
 def scored_mask(
     line: ReferenceLine, min_confidence: float = MIN_CONFIDENCE, fill_gap_s: float = FILL_GAP_S,
-    min_scored_s: float = MIN_SCORED_S,
+    min_scored_s: float = MIN_SCORED_S, word_gaps=None,
 ) -> np.ndarray:
     """Which reference frames are scored; the rest are Unscored stretches. Confidence >= min_confidence, then
     smoothed so the mask does not flicker: low-confidence gaps shorter than fill_gap_s between two reliable
-    frames count as reliable, then reliable runs shorter than min_scored_s count as unreliable."""
+    frames count as reliable, then reliable runs shorter than min_scored_s count as unreliable.
+
+    word_gaps: the Lyrics' (start, end) song times where no word is sung (lyrics/word_gaps.py). A dip whose middle lies
+    in one is a pause between words, not an s, t or breath inside one, and is not filled. A reliable frame is never
+    un-scored by it, so a vowel held across a word gap stays scored. None or empty: today's mask."""
     mask = _reliable(line, min_confidence)
     if len(mask) < 2:
         return mask
     hop = float(np.median(np.diff(np.asarray(line.t, dtype=np.float64))))
     # compare whole frames: the float32 hop (0.0099999998) would put a 12-frame run just under 0.12 s
     fill_frames, min_frames = round(fill_gap_s / hop), round(min_scored_s / hop)
+    gaps = _clean_gaps(word_gaps)
+    t = np.asarray(line.t, dtype=np.float64)
     for start, end, value in _runs(mask):
         if not value and start > 0 and end < len(mask) and end - start < fill_frames:
+            if len(gaps) and _in_a_gap(gaps, 0.5 * (t[start] + t[end - 1])):
+                continue
             mask[start:end] = True
     for start, end, value in _runs(mask):
         if value and end - start < min_frames:
             mask[start:end] = False
     return mask
+
+
+def _clean_gaps(word_gaps) -> np.ndarray:
+    """Word gaps as an (n, 2) float64 array, empty for None."""
+    if word_gaps is None:
+        return np.zeros((0, 2))
+    return np.asarray(word_gaps, dtype=np.float64).reshape(-1, 2)
+
+
+def _in_a_gap(gaps: np.ndarray, song_t: float) -> bool:
+    return bool(((gaps[:, 0] <= song_t) & (song_t <= gaps[:, 1])).any())
 
 
 def _reliable(line: ReferenceLine, min_confidence: float) -> np.ndarray:
@@ -85,13 +106,16 @@ class Melody:
     kind: ClassVar[str] = "melody"
     _interpolate: ClassVar[bool] = True     # a timing shift reads the line between frames; a NotesMelody's bars: not
 
-    def __init__(self, line: ReferenceLine, song_id: str, scored: np.ndarray | None = None):
+    def __init__(self, line: ReferenceLine, song_id: str, scored: np.ndarray | None = None, word_gaps=None,
+                 scoring_version: int = SCORING_VERSION):
         self.line = line
         self.song_id = song_id
+        self.word_gaps = _clean_gaps(word_gaps)       # the Lyrics' word gaps the Unscored stretches were cut with
+        self.scoring_version = scoring_version        # which scoring cut them (SCORING_VERSION); a Take records it
         self._t = np.asarray(line.t, dtype=np.float64)
         self._midi = _midi_line(line)
         self._line_midi = self._midi          # a NotesMelody replaces _midi with its bars; the line stays
-        self.scored = scored_mask(line) if scored is None else np.asarray(scored, dtype=bool)
+        self.scored = scored_mask(line, word_gaps=self.word_gaps) if scored is None else np.asarray(scored, dtype=bool)
         hop = float(np.median(np.diff(self._t))) if len(self._t) > 1 else 0.01
         self._tolerance = 1.5 * hop
         # the scored run each frame is in, [start, end): a timing shift never moves a frame across an Unscored stretch
@@ -101,8 +125,11 @@ class Melody:
             self._run_lo[a:b], self._run_hi[a:b] = a, b
 
     @classmethod
-    def from_song(cls, song) -> Melody:
-        return cls(song.load_reference(), song.id)
+    def from_song(cls, song, scoring_version: int = SCORING_VERSION) -> Melody:
+        """The song's Melody. scoring_version 1 scores as before the word gaps (what a Take saved without one used);
+        from 2 on, its Lyrics' word gaps (lyrics.json) leave a dip between two words Unscored."""
+        gaps = word_gaps_of_song(song.dir) if scoring_version >= 2 else None
+        return cls(song.load_reference(), song.id, word_gaps=gaps, scoring_version=scoring_version)
 
     @property
     def end_s(self) -> float | None:
@@ -259,7 +286,7 @@ class NotesMelody(Melody):
     _interpolate: ClassVar[bool] = False
 
     def __init__(self, melody: Melody, min_note_s: float, notes: list[Note], note_starts=None, source: str | None = None):
-        super().__init__(melody.line, melody.song_id, melody.scored)
+        super().__init__(melody.line, melody.song_id, melody.scored, melody.word_gaps, melody.scoring_version)
         self.min_note_s = min_note_s
         self.note_starts = _clean_starts(note_starts)      # the song times the notes were cut at besides the pitch
         self.note_start_source = ("lyrics" if len(self.note_starts) else "") if source is None else source if len(
@@ -271,7 +298,7 @@ class NotesMelody(Melody):
         """Another Minimum note length on the same line; note_starts=None keeps this one's, and their source (an empty
         array drops them)."""
         keep = note_starts is None
-        return Melody(self.line, self.song_id, self.scored).notes(
+        return Melody(self.line, self.song_id, self.scored, self.word_gaps, self.scoring_version).notes(
             min_note_s, self.note_starts if keep else note_starts, self.note_start_source if keep else source)
 
     def _target_at(self, j: int, line_midi: float, midi: float | None = None) -> Target:
