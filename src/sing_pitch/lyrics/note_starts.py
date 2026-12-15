@@ -52,7 +52,7 @@ def with_voice(lyrics: Lyrics | None, onsets: np.ndarray) -> tuple[np.ndarray, s
     from_lyrics = note_starts(lyrics)
     keep = np.ones(len(onsets), dtype=bool)
     if len(from_lyrics) and len(onsets):
-        keep &= np.abs(onsets[:, None] - from_lyrics[None, :]).min(axis=1) > SAME_START_S
+        keep &= _nearest_distance(onsets, from_lyrics) > SAME_START_S
         for line in lyrics.lines:
             if line.skipped or line.doubtful or line.start_s is None or line.end_s is None:
                 continue
@@ -65,6 +65,13 @@ def with_voice(lyrics: Lyrics | None, onsets: np.ndarray) -> tuple[np.ndarray, s
     starts = np.unique(np.concatenate([from_lyrics, added]))
     source = "+".join(name for name, on in (("lyrics", len(from_lyrics)), ("voice", len(added))) if on)
     return starts, source
+
+
+def _nearest_distance(times: np.ndarray, sorted_times: np.ndarray) -> np.ndarray:
+    """For each of times, how far (s) the nearest of sorted_times (sorted, not empty) is."""
+    right = np.clip(np.searchsorted(sorted_times, times), 0, len(sorted_times) - 1)
+    left = np.clip(right - 1, 0, len(sorted_times) - 1)
+    return np.minimum(np.abs(times - sorted_times[left]), np.abs(times - sorted_times[right]))
 
 
 def song_note_starts(song_dir: Path, lyrics: Lyrics | None = None) -> tuple[np.ndarray, str]:

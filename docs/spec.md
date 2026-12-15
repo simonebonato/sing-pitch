@@ -127,9 +127,11 @@ he does not play guitar while using it.
     shift 0), with the band on it. It is redrawn when the Tolerance, Octave, Notes, Minimum note length, song, Reference or
     Section changes; it has no voice, no scoring and no timer. Stop and the end of a replay leave the plot as it was until
     one of those is touched.
-    **Browsing before Start (#92):** in the same state a click on the Timeline, a drop of its playhead and the arrow keys
-    (5 s, stopping at the song's ends) move the preview, with its Lyrics line and playhead, to that time. Where the
-    preview stands is one piece of state (`MainWindow.preview_start_s`; QA `preview_start()`): the time browsed to, until
+    **Browsing before Start (#92):** in the same state a click on the Timeline, a drag of its playhead (the preview follows
+    it live while it is held, and stays where it is dropped) and the arrow keys (5 s, stopping at the song's ends) move
+    the preview, with its Lyrics line and playhead, to that time. During a Take or Listen the song jumps only where the
+    playhead is dropped. Where the
+    preview stands is one piece of state (`MainWindow.preview_at_s`; QA `preview_at()`): the time browsed to, until
     a Section is chosen, marked or edited (back to its start) or another song is chosen (back to its own start). Start
     begins there: at a set Section's start (a looping Section from its Lead-in, as before), else at the browsed time, else
     at the song start (a song that opens in silence still starts at 0 for Start; only the preview shows the first sung
@@ -191,11 +193,12 @@ he does not play guitar while using it.
 - **Unscored stretches:** reference frames with RMVPE confidence under 0.3, smoothed: dips shorter than 0.3 s between
   reliable frames are filled and scored (an s, t or breath inside a phrase has no pitch: on TULIP these gaps have
   confidence ~0 and their energy centred near 7 kHz; 0.12 s left 78 grey stripes inside sung phrases, 0.3 s leaves 19,
-  each 0.3-0.6 s long; Simone, 2026-11-25), reliable runs shorter than 0.12 s are dropped. Scoring version 2 (#97): a dip
-  whose middle lies in a Lyrics Word gap (between two words, at least 0.1 s) is not filled, so it stays Unscored; a Take
-  records its `scoring_version`, empty = scored before (see docs/lyrics.md, "Word gaps"). Greyed on the
-  live and replay plot, left
-  out of all five numbers and of Steadiness.
+  each 0.3-0.6 s long; Simone, 2026-11-25), reliable runs shorter than 0.12 s are dropped. Scoring version 3 (review of #97):
+  inside such a dip, 50 ms or more where the separated vocal is 20 dB or more under the singing within 1 s (a Quiet
+  dip, `reference/vocal_level.py`, cached as `level.npz`) is not filled, so it stays Unscored. Version 2 (#97) left a
+  dip in a Lyrics Word gap unfilled instead; most Word gaps are sung, so it is kept only to replay its Takes. A Take
+  records its `scoring_version`, empty = 1 (see docs/lyrics.md, "Word gaps and Quiet dips"). Greyed on the live and
+  replay plot, left out of all five numbers and of Steadiness.
 - **Centred plot:** the now-line sits in the middle of the plot: the last 4 s on its left (the voice and the Reference),
   the next 4 s on its right (the Reference, its Guide lines and Unscored bands, never the voice). The right half is
   an approximation: it takes the song to go on from where the Transport's rendering ended, at that Speed, wrapping at the

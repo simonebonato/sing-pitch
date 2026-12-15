@@ -146,7 +146,8 @@ The Lyrics do not split every word, and some songs have no Lyrics. For those the
 `reference/onsets.py` finds the **onsets** of the separated vocal, the moments its level (150 Hz to 5 kHz, a frame every
 10 ms) climbs at least 5 dB above the lowest level of the 60 ms before. A held note, vibrato and a fading tail do not
 climb; a word, a syllable and a "do, do, do" on one pitch do. Pure numpy, no model: about 0.08 s per minute of song
-(Zombie 5 min: 0.4 s, Music To My Eyes 3.3 min: 0.3 s, measured under load 6), computed once, the first time the song's
+(Zombie 5 min: 0.4 s, Music To My Eyes 3.3 min: 0.3 s, measured under load 6; again 2026-12-15 under load 3:
+0.07-0.08 s per minute on all three QA songs), computed once, the first time the song's
 Notes bars are drawn, and kept in the song's folder as `onsets.npz` (with the detector version and the vocal's size and
 time, so a re-import or a new detector computes them again). Never while a Take runs: the preview computes them, and
 Start and the Take read the cache.
@@ -162,20 +163,43 @@ accuracy): 61 % (Music To My Eyes) and 75 % (Zombie) of the Lyrics word starts h
 71 % of the later syllable starts of a word do. About half of the onsets are at no word start (sung vowels re-attacked,
 breaths, bleed), and most of those merge away at the Minimum note length.
 
-## Word gaps
+## Word gaps and Quiet dips
 
 `lyrics/word_gaps.py` turns a Lyrics into the (start, end) song times between one word's end and the next word's start
 (at least 0.1 s, across the end of a line too; none across a skipped or doubtful line, a word without times, or a
-"mismatch" Lyrics). Melody's scored mask (`scored_mask(word_gaps=)`) leaves a low-confidence dip whose middle lies in
-one Unscored instead of filling it (dips under 0.3 s between sung frames are otherwise read as an s, t or breath).
-A sung frame is never un-scored by a Word gap: the aligner ends a word at its last letter, so a vowel held across a gap is
-in it and stays scored. A Take records `scoring_version` (2 = with Word gaps, empty = before); a replay and a re-score
-rebuild the Melody at the Take's version (`Melody.from_song(song, version)`), so old Takes keep their stretches and scores.
+"mismatch" Lyrics). Scoring version 2 (#97) fed them to Melody's scored mask (`scored_mask(word_gaps=)`): a
+low-confidence dip whose middle lies in one was left Unscored instead of filled (dips under 0.3 s between sung frames are
+otherwise read as an s, t or breath).
 
-Measured 2026-12-15 on Zombie and Music To My Eyes (QA copies; the stem's level in dB under the singing around it is
-the independent check, "quiet" = 20 dB or more below it): of the scored frames that are quiet, gap filling made 573 of
-638 on Zombie and 170 of 214 on Music To My Eyes, reverb tails above the 0.3 confidence bar the other 65 and 44. Scored
-frames inside Word gaps: 3196 to 2424 (Zombie), 2798 to 2353 (Music To My Eyes); the rest are held vowels, not silence.
+That un-scored sung frames. The aligner ends a word at its last letter, so most of a Word gap is a held vowel or a
+consonant. By the #97 measure ("quiet" = the vocal's 25 ms RMS 20 dB or more under the median of the sung frames within
+1 s), only 31 % (Zombie) and 18 % (Music To My Eyes) of the frames version 2 newly un-scored were quiet.
+
+Scoring version 3 (now) asks the vocal instead. `reference/vocal_level.py` measures the separated vocal's level (25 ms
+RMS every 10 ms, computed once per song, 0.03 s per minute of song, kept as `level.npz`). Inside a short dip, the frames
+20 dB or more under the singing within 1 s, for 50 ms or longer, are a **Quiet dip** and stay Unscored; the rest of the
+dip is filled as before, and a reliable frame is never un-scored. Word gaps are not used. Tried as an extra condition on
+a first version of the rule (a whole dip left unfilled when its median level is quiet, and only when its middle is in a
+Word gap), they left the quiet share as it was (Zombie 0.68 against 0.67, Music To My Eyes 0.75 against 0.72) while
+un-scoring fewer frames (228 of 542, 87 of 116), and they do nothing on a song without Lyrics.
+
+A Take records `scoring_version` (empty = 1, every short dip filled; 2; 3); a replay and a re-score rebuild the Melody at
+the Take's version (`Melody.from_song(song, version)`), so old Takes keep their stretches and scores.
+
+Measured 2026-12-15 on QA copies of Zombie, Music To My Eyes and Tulip (no Lyrics), against version 1:
+
+| | newly unscored frames | of them quiet | scored and quiet frames left (v1) | whole-song oracle, % in tune |
+| --- | --- | --- | --- | --- |
+| Zombie, version 2 | 868 | 31 % | 374 (640) | 87.09 -> 89.73 |
+| Zombie, version 3 | 539 | 92 % | 142 (640) | 87.09 -> 88.23 |
+| Music To My Eyes, version 2 | 598 | 18 % | 107 (213) | 84.87 -> 86.81 |
+| Music To My Eyes, version 3 | 144 | 96 % | 75 (213) | 84.87 -> 85.34 |
+| Tulip, version 3 | 87 | 99 % | 53 (139) | 83.01 -> 83.12 |
+
+The quiet share is close to 1 partly by construction (the rule and the check use the same measure, the check per frame,
+the rule per dip); the newly unscored frames sit a median 22-25 dB under the singing, against 14-17 dB for version 2. The
+oracle is the song's own vocal as the mic over the whole song, one Take per song, the same frames re-scored at each
+version (Notes off). The scored-and-quiet frames that remain are mostly reverb tails above the 0.3 confidence bar.
 
 ## lyrics.json
 

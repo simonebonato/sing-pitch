@@ -28,8 +28,9 @@ import numpy as np
 
 PER_PHRASE = math.inf      # Minimum note length at the far end of the slider: one note per reference Phrase
 PHRASE_GAP_S = 0.5         # a pause this long in the reference ends a reference Phrase (as config.phrase_gap_s)
-MIN_NOTE_RANGE = (0.1, 4.0)
-SUGGEST_GRID_S = 0.05      # the suggestion is a multiple of this (the slider's step)
+MIN_NOTE_RANGE = (0.1, 4.0)  # the Minimum note length slider's lengths (its far end, one past, is one note per Phrase)
+NOTE_LENGTH_STEP_S = 0.05  # ...in steps of this: the one definition of the slider's step
+SUGGEST_GRID_S = NOTE_LENGTH_STEP_S      # the suggestion is a multiple of this (the slider's step)
 SUGGEST_MIN_S = 0.1        # the shortest suggestion: the slider's low end
 SUGGEST_MAX_S = 0.3        # the labelled songs sit at 0.1-0.2 s; 0.3 s was the old default, longer bars flatten the song (#90)
 SUGGEST_MAX_CENTS = 64.0   # mean |bar - line| in cents. Zombie (label 0.1 s) and Music To My Eyes (0.2 s) are both within 0.1 s

@@ -231,7 +231,7 @@ def test_the_onsets_are_never_computed_while_singing(tmp_path, counting):
         qa.start_take()
         qa.wait_until(lambda: (qa.scored_position() or 0) > 0.5, timeout_s=20)
         assert not qa.widget("note_length_slider").isEnabled()      # the bars cannot be changed mid-Take: no new detection
-        qa.wait(0.5)
+        qa.wait_until(lambda: (qa.scored_position() or 0) > 1.0, timeout_s=20)
         qa.stop_take()
         assert len(counting) == 1
         qa.start_take()                                            # the next Start reads the cache, it does not detect again

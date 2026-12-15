@@ -60,10 +60,10 @@ def test_listening_plays_from_the_preview_follows_with_plot_lyrics_and_playhead_
         assert lyrics_line(qa) == "one two"
         qa.wait_until(lambda: heard(qa) >= THIRD_LINE_S + 0.1, timeout_s=60)
         assert lyrics_line(qa) == "six seven"                   # the Lyrics followed
-        assert qa.preview_start() == pytest.approx(heard(qa), abs=0.2)
-        assert qa.window.timeline.playhead_s == pytest.approx(qa.window.preview_start_s, abs=0.2)
+        assert qa.preview_at() == pytest.approx(heard(qa), abs=0.2)
+        assert qa.window.timeline.playhead_s == pytest.approx(qa.window.preview_at_s, abs=0.2)
         qa.press("Space")                                       # the plot stood at the spot the preview now names
-        at = (qa.preview_start() - LEAD_S) / NOTES[0][1]
+        at = (qa.preview_at() - LEAD_S) / NOTES[0][1]
         assert midi_under_the_centre_line(qa) == pytest.approx((MIDI * 2)[int(at)], abs=0.2)
         assert nothing_was_taken(qa) and "in tune" not in qa.summary()     # no score shown
 
@@ -75,7 +75,7 @@ def test_listening_scores_nothing_and_saves_no_take_through_a_whole_listen(tmp_p
         assert nothing_was_taken(qa) and not (tmp_path / "takes.csv").exists()
         assert streams_open(qa) == 0
         assert qa.widget("listen_button").text() == "Listen"
-        assert qa.preview_start() == pytest.approx(qa.window.timeline.duration_s, abs=0.5)
+        assert qa.preview_at() == pytest.approx(qa.window.timeline.duration_s, abs=0.5)
 
 
 def test_space_stops_listening_and_the_preview_stays_where_the_song_stopped(tmp_path, song):
@@ -84,10 +84,10 @@ def test_space_stops_listening_and_the_preview_stays_where_the_song_stopped(tmp_
         qa.wait_until(lambda: heard(qa) >= 2.0, timeout_s=60)
         qa.press("Space")
         assert not qa.listening and streams_open(qa) == 0
-        stopped = qa.preview_start()
+        stopped = qa.preview_at()
         assert 2.0 <= stopped <= 4.0
         qa.wait(1.0)
-        assert qa.preview_start() == stopped                    # it stands there
+        assert qa.preview_at() == stopped                    # it stands there
         assert qa.window.timeline.playhead_s == pytest.approx(stopped)
         assert lyrics_line(qa) == ("three four five" if stopped < THIRD_LINE_S else "six seven")
         assert nothing_was_taken(qa)
@@ -100,7 +100,7 @@ def test_the_listen_button_stops_it_too_and_start_then_begins_where_it_stopped(t
         assert qa.widget("listen_button").text() == "Stop listening"
         qa.click("listen_button")
         assert not qa.listening
-        stopped = qa.preview_start()
+        stopped = qa.preview_at()
         with qa.hub.held():
             qa.click("button")
             assert qa.running and qa.song_position() == pytest.approx(stopped, abs=0.01)
@@ -142,8 +142,8 @@ def test_pause_holds_the_song_and_the_playhead_and_resumes_from_there(tmp_path, 
         qa.click("listen_button")
         qa.wait_until(lambda: heard(qa) >= 1.0, timeout_s=60)
         qa.click("pause_button")
-        qa.wait_until(lambda: qa.window._paused, timeout_s=10)
-        qa.wait(0.5)                                            # let the playhead settle on the pause
+        qa.wait_until(lambda: qa.paused, timeout_s=10)
+        qa.wait_until(lambda: heard(qa) == pytest.approx(qa.song_position(), abs=1e-6), timeout_s=10)    # on the pause
         at = heard(qa)
         qa.wait(1.0)
         assert heard(qa) == pytest.approx(at, abs=0.01) and qa.listening
@@ -189,13 +189,39 @@ def test_listen_plays_the_backing_and_the_guide_vocal_at_the_set_volumes_and_fol
 def test_listen_plays_at_the_set_speed(tmp_path, song):
     with browser(tmp_path, song) as qa:
         qa.set("speed_box", 70)
-        qa.wait_until(lambda: qa.window._speed_ready is not None and qa.window._speed_ready[1] == 70, timeout_s=120)
-        with qa.hub.held():
+        qa.wait_until(lambda: qa.speed_ready(70), timeout_s=120)
+        with qa.hub.held():                                     # both clocks read at one moment, the clock stopped
             qa.click("listen_button")
             assert qa.window._backing.speed == pytest.approx(0.7)
-        start_app, start_song = qa.app_time(), heard(qa)
+            start_app, start_song = qa.app_time(), qa.song_position()
         qa.wait_until(lambda: qa.app_time() >= start_app + 3.0, timeout_s=60)
-        qa.wait(0.2)
-        gained, spent = heard(qa) - start_song, qa.app_time() - start_app
-        assert gained / spent == pytest.approx(0.7, abs=0.12)
+        with qa.hub.held():
+            gained, spent = qa.song_position() - start_song, qa.app_time() - start_app
+        assert gained / spent == pytest.approx(0.7, abs=0.03)
         qa.press("Space")
+
+
+def test_listen_at_a_speed_not_yet_prepared_starts_by_itself_when_it_is_ready(tmp_path, song):
+    with browser(tmp_path, song) as qa:
+        qa.seek(LEAD_S + 0.1)
+        qa.set("speed_box", 70)
+        qa.click("listen_button")                               # pressed at once: 70 % is still being prepared
+        assert not qa.listening and streams_open(qa) == 0
+        assert "70 %" in qa.summary() and "Press Listen again" not in qa.summary()
+        assert qa.widget("listen_button").text() == "Cancel listen"
+        with qa.hub.held():
+            qa.wait_until(lambda: qa.listening, timeout_s=120)
+            assert qa.window._backing.speed == pytest.approx(0.7)
+            assert qa.song_position() == pytest.approx(LEAD_S + 0.1, abs=0.01)    # from the previewed spot
+        assert qa.widget("listen_button").text() == "Stop listening" and nothing_was_taken(qa)
+        qa.press("Space")
+
+
+def test_pressing_listen_again_while_its_speed_is_prepared_cancels_it(tmp_path, song):
+    with browser(tmp_path, song) as qa:
+        qa.set("speed_box", 70)
+        qa.click("listen_button")
+        qa.click("listen_button")                               # changed his mind
+        assert qa.widget("listen_button").text() == "Listen"
+        qa.wait_until(lambda: qa.speed_ready(70), timeout_s=120)
+        assert not qa.listening and streams_open(qa) == 0      # a ready Speed starts a waiting Listen in that same step

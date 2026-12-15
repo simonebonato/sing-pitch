@@ -56,12 +56,19 @@ _Avoid_: tempo, rate
 A held key note played in headphones during a Key Take.
 
 **Unscored stretch**:
-A part of a Melody where the extracted reference pitch is unreliable, or where it dips between two words of the song's Lyrics (a **Word gap**); shown greyed out and left out of every score.
-_Avoid_: gap, ignored part
+A part of a Melody where the extracted reference pitch is unreliable and is not filled in; shown greyed out and left out of every score. A short dip in the reference (under 0.3 s of unreliable frames between two sung ones) is filled in as an s, t or breath and stays scored, except where it is a **Quiet dip**.
+_Avoid_: gap (a Word gap is the Lyrics' own term), ignored part
+
+**Quiet dip**:
+Inside a short dip of the reference, 50 ms or more where the song's separated vocal is 20 dB or more under the singing around it (the median level of the reliable frames within 1 s): nobody sings there, so it stays an Unscored stretch. The level is the vocal's 25 ms RMS every 10 ms (`reference/vocal_level.py`), computed once per song and kept in `level.npz`; Melody's scored mask takes it as one input (`scored_mask(vocal_db=)`). A reliable frame is never un-scored by it.
+_Avoid_: pause (that is the song's Pause), silence, gap
 
 **Word gap**:
-The song time between one word's end and the next word's start in the song's Lyrics, at least 0.1 s long. A short dip in the reference pitch inside one is a pause, so it stays an Unscored stretch; the same dip inside a word is an s, t or breath and stays scored. Sung frames are never un-scored by a Word gap. Melody's scored mask takes them as one input (`scored_mask(word_gaps=)`, an (n, 2) array of song times, from `lyrics/word_gaps.py`); no Lyrics, none. A Take records the **scoring version** that cut its Unscored stretches (`scoring_version` = 2 with Word gaps; empty = before, every short dip filled), so its replay and re-score have the same stretches and its saved score stays.
+The song time between one word's end and the next word's start in the song's Lyrics, at least 0.1 s long (`lyrics/word_gaps.py`). The aligner ends a word at its last letter, so most of a Word gap is still sung (a held vowel, a consonant): it does not say the singer stopped, and scoring no longer uses it. Scoring version 2 left a dip whose middle lies in a Word gap unscored (`scored_mask(word_gaps=)`); its Takes replay and re-score that way.
 _Avoid_: pause, silence
+
+**Scoring version**:
+Which rule cut a Melody Take's Unscored stretches, recorded with the Take (`scoring_version`) so its replay and re-score have the same stretches and its saved score stays: empty = 1, every short dip filled; 2 = a dip in a Word gap left unscored; 3 (now) = a Quiet dip left unscored.
 
 **Octave shift**:
 The whole-octave offset between Simone's voice and the original singer, chosen per Phrase (Auto) or pinned by Simone for the whole Take.
@@ -99,7 +106,7 @@ The plot shows it as a soft band of the Melody's blue around the Melody line (an
 _Avoid_: range, threshold, leniency
 
 **Listen**:
-Playing the song from where the preview stands, with the Backing and the Guide vocal at the set volumes and Speed, and no Take: nothing is tracked, scored or saved, and History is not touched. The plot, the Lyrics and the playhead follow the song heard. Pause, Timeline clicks and the arrow keys work as during a Take; Space or the Listen button (it reads Stop listening meanwhile) ends it and the preview stays where the song stopped. Start while listening ends Listen first and begins the Take there. Only with Reference = Melody and a song chosen.
+Playing the song from where the preview stands, with the Backing and the Guide vocal at the set volumes and Speed, and no Take: nothing is tracked, scored or saved, and History is not touched. The plot, the Lyrics and the playhead follow the song heard. Pause, Timeline clicks and the arrow keys work as during a Take; Space or the Listen button (it reads Stop listening meanwhile) ends it and the preview stays where the song stopped. Start while listening ends Listen first and begins the Take there, or at the Section's start when a Section is set (as any Start does). Only with Reference = Melody and a song chosen.
 _Avoid_: practice mode, play-along, dry run
 
 **Timing window**:

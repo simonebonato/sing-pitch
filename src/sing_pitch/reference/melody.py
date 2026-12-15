@@ -331,11 +331,14 @@ class NotesMelody(Melody):
         self._midi, self._note_index = note_line(len(self._t), self.scored, notes)
 
     def notes(self, min_note_s: float, note_starts=None, source: str | None = None) -> NotesMelody:
-        """Another Minimum note length on the same line; note_starts=None keeps this one's, and their source (an empty
-        array drops them)."""
-        keep = note_starts is None
+        """As Melody.notes, cut from the line these bars came from (not from the bars): note_starts=None is none, as
+        there. at_length keeps this one's note starts."""
         return Melody(self.line, self.song_id, self.scored, self.word_gaps, self.scoring_version, self.vocal_db).notes(
-            min_note_s, self.note_starts if keep else note_starts, self.note_start_source if keep else source)
+            min_note_s, note_starts, source)
+
+    def at_length(self, min_note_s: float) -> NotesMelody:
+        """The same note starts (and their source) at another Minimum note length."""
+        return self.notes(min_note_s, self.note_starts, self.note_start_source)
 
     def _target_at(self, j: int, line_midi: float, midi: float | None = None) -> Target:
         return Target(float(self._midi[j]), line_midi=line_midi, note=int(self._note_index[j]))

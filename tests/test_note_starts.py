@@ -81,7 +81,8 @@ def test_the_note_starts_are_sorted_and_deduplicated_by_the_melody_and_part_of_t
 def test_a_notes_melody_keeps_its_note_starts_when_the_length_changes():
     m = Melody(reference_line(ZOMBIE), "s")
     bars = m.notes(0.1, note_starts=np.array([0.5, 1.0]))
-    assert len(bars.notes(0.2).note_list) == 3
+    assert len(bars.at_length(0.2).note_list) == 3
+    assert len(bars.notes(0.2).note_list) == 1                                 # None = no note starts, as on a Melody
     assert len(bars.notes(0.2, note_starts=np.array([])).note_list) == 1
 
 

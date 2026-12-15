@@ -6,7 +6,7 @@ How a new attack shows: the level of the voice (150 Hz to 5 kHz, in dB, a frame 
 the lowest level of the 60 ms before it. A held note, vibrato and a fading tail do not climb; a consonant, a breath that
 becomes a word, or a note sung again after a dip does. The detector is pure numpy (no librosa, no model).
 
-Cost: about 0.2 s per minute of song on a laptop (measured, docs/qa.md notes), so it is computed once per song the first
+Cost: about 0.08 s per minute of song on a laptop (measured, docs/lyrics.md "Onsets of the voice"), computed once per song the first
 time its Notes bars are drawn and kept in the song's folder (onsets.npz). It runs when a song is chosen in Notes mode, or
 when a Take is replayed or re-scored, never while a Take is running."""
 from __future__ import annotations

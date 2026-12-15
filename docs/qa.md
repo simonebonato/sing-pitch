@@ -97,8 +97,9 @@ with QA(home, mic="songs/x/vocals.wav", time_scale=1.0) as qa:   # mic="echo" is
   `key_box`, `drone_box`, `guide_box`, `guide_slider`, `backing_slider`, `speed_box`, `octave_box`, `notes_box`,
   `note_length_slider`, `section_box`, `loop_box`, `replay_button`, `calibrate_button`, `summary_label`, `timeline`,
   `plot_widget`, ...
-- Idle browsing (#92): `seek(s)` and `press("Left"/"Right")` before Start move the preview; `drag_playhead(s)` drops the playhead; `preview_start()` reads where the preview stands.
-- Listen (#94): `click("listen_button")` starts and stops it, `listening` says whether it plays; the playhead is `window.timeline.playhead_s` and the Lyrics line `window._lyrics_view.current`. `qa.hub._outputs` counts the Backings playing.
+- Idle browsing (#92): `seek(s)` and `press("Left"/"Right")` before Start move the preview; `move_playhead(s)` holds the playhead at s (the idle preview follows it live), `drag_playhead(s)` moves and drops it; `preview_at()` reads where the preview stands (not always where Start begins: a set Section's start wins, and a song silent at its opening previews 1 s before its first sung note while Start begins at 0).
+- Listen (#94): `click("listen_button")` starts and stops it (at a Speed not prepared yet it starts by itself once ready; the button reads "Cancel listen" meanwhile), `listening` says whether it plays; the playhead is `window.timeline.playhead_s` and the Lyrics line `lyrics_shown()`. `qa.hub._outputs` counts the Backings playing.
+- Song state: `paused`, `replaying`, `pass_index()` (the loop's Pass, 0 without a loop, None with no song playing), `speed_ready(percent)` (the chosen song's stems at that Speed are loaded, so Start or Listen begins at once).
 - Minimum note length (#96): `note_length_s()` reads the slider, `suggested_note_length_s()` the length it marks as the song's suggestion (None: no mark).
 - Time: `app_time()`, `wait(seconds)`, `wait_until(condition, timeout_s)`; both in app time.
 - Takes: `start_take(at_s=None)`, `stop_take()`, `pause()`, `seek(song_s)`, `mark_section(start_s, end_s)`,
