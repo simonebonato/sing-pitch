@@ -56,8 +56,12 @@ _Avoid_: tempo, rate
 A held key note played in headphones during a Key Take.
 
 **Unscored stretch**:
-A part of a Melody where the extracted reference pitch is unreliable; shown greyed out and left out of every score.
+A part of a Melody where the extracted reference pitch is unreliable, or where it dips between two words of the song's Lyrics (a **Word gap**); shown greyed out and left out of every score.
 _Avoid_: gap, ignored part
+
+**Word gap**:
+The song time between one word's end and the next word's start in the song's Lyrics, at least 0.1 s long. A short dip in the reference pitch inside one is a pause, so it stays an Unscored stretch; the same dip inside a word is an s, t or breath and stays scored. Sung frames are never un-scored by a Word gap. Melody's scored mask takes them as one input (`scored_mask(word_gaps=)`, an (n, 2) array of song times, from `lyrics/word_gaps.py`); no Lyrics, none. A Take records the **scoring version** that cut its Unscored stretches (`scoring_version` = 2 with Word gaps; empty = before, every short dip filled), so its replay and re-score have the same stretches and its saved score stays.
+_Avoid_: pause, silence
 
 **Octave shift**:
 The whole-octave offset between Simone's voice and the original singer, chosen per Phrase (Auto) or pinned by Simone for the whole Take.

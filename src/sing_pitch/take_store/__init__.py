@@ -31,6 +31,7 @@ COLUMNS = (
     "duration_s", "out_of_key_count", "latency_offset_s", "app_version", "section_name", "pass_index",
     "guide_vocal", "guide_gain", "speed_pct", "octave_mode", "note_mode", "min_note_s", "tolerance_cents",
     "timing_window_s", "note_scoring", "timing_shift_ms", "note_starts",
+    "scoring_version",
 )
 # Columns added after the first release go at the END; a table with an older header is rewritten with the new one
 # on the next save, its old rows left empty in the new columns (no Section = not a Pass; an empty guide_vocal /
@@ -39,7 +40,9 @@ COLUMNS = (
 # scored against the line, see row_notes; an empty tolerance_cents / timing_window_s / note_scoring = scored as before
 # #41: ±25 cents, no Timing window, Notes mode frame by frame, see row_config; an empty timing_shift_ms = scored as #41
 # did, the closest reference within the Timing window per frame, not one timing shift per Phrase; an empty note_starts =
-# the Notes bars were cut at pitch changes alone, "lyrics" = also at the song's Lyrics' word and syllable starts, #93).
+# the Notes bars were cut at pitch changes alone, "lyrics" = also at the song's Lyrics' word and syllable starts, #93; an
+# empty scoring_version = a Melody Take's Unscored stretches were cut before word gaps (every short dip filled), "2" = a dip
+# in a Lyrics word gap is left Unscored, #97; see row_scoring).
 
 GUIDE_STATES = ("off", "on", "mixed")
 
@@ -105,6 +108,15 @@ def row_notes(row: dict) -> tuple[str, float | None]:
         return "on", DEFAULT_MIN_NOTE_S
 
 
+def row_scoring(row: dict) -> int:
+    """The scoring version a saved Melody Take's Unscored stretches were cut with: 1 for a row saved before the column
+    (and any cell that cannot be read), so a replay and a re-score cut them as the Take was scored."""
+    try:
+        return max(1, int(row.get("scoring_version") or 1))
+    except ValueError:
+        return 1
+
+
 def _length_cell(record: TakeRecord) -> str | float:
     if record.note_mode != "on" or record.min_note_s is None:
         return ""
@@ -138,7 +150,7 @@ def _row(record: TakeRecord) -> dict:
         "note_scoring": "note" if record.config.notes_per_note else "frame",
         # per Phrase: always a number (0 when nothing was shifted), so the cell also says how it was scored
         "timing_shift_ms": "" if not record.config.timing_per_phrase else round(s.timing_shift_ms or 0.0, 1),
-        "note_starts": record.note_starts,
+        "note_starts": record.note_starts, "scoring_version": record.scoring_version,
     }
 
 
@@ -260,7 +272,7 @@ def _reference_for(row: dict, home: Path) -> Reference:
 
         try:
             song = Library(home).get(row["song_id"])
-            melody = Melody.from_song(song)
+            melody = Melody.from_song(song, row_scoring(row))
         except KeyError as e:
             raise ValueError(f"song {row['song_id']!r} of this Take is no longer in the library") from e
         mode, length = row_notes(row)
@@ -336,6 +348,7 @@ def rescore_take(
         guide_vocal=guide_vocal, guide_gain=guide_gain, speed_pct=speed_pct,
         note_mode=note_mode, min_note_s=min_note_s, config=config,
         note_starts=getattr(reference, "note_start_source", "") if given else row.get("note_starts") or "",
+        scoring_version=str(getattr(reference, "scoring_version", "")) if given else row.get("scoring_version") or "",
     )
     if write:
         _write_rows(summary_path(home), [_row(record) if r["id"] == take_id else r for r in rows])

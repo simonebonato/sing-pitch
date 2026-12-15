@@ -191,7 +191,9 @@ he does not play guitar while using it.
 - **Unscored stretches:** reference frames with RMVPE confidence under 0.3, smoothed: dips shorter than 0.3 s between
   reliable frames are filled and scored (an s, t or breath inside a phrase has no pitch: on TULIP these gaps have
   confidence ~0 and their energy centred near 7 kHz; 0.12 s left 78 grey stripes inside sung phrases, 0.3 s leaves 19,
-  each 0.3-0.6 s long; Simone, 2026-11-25), reliable runs shorter than 0.12 s are dropped. Greyed on the
+  each 0.3-0.6 s long; Simone, 2026-11-25), reliable runs shorter than 0.12 s are dropped. Scoring version 2 (#97): a dip
+  whose middle lies in a Lyrics Word gap (between two words, at least 0.1 s) is not filled, so it stays Unscored; a Take
+  records its `scoring_version`, empty = scored before (see docs/lyrics.md, "Word gaps"). Greyed on the
   live and replay plot, left
   out of all five numbers and of Steadiness.
 - **Centred plot:** the now-line sits in the middle of the plot: the last 4 s on its left (the voice and the Reference),
