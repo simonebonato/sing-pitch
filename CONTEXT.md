@@ -75,7 +75,7 @@ A view and scoring mode where the reference melody is shown and scored as flat n
 _Avoid_: piano roll, discrete mode, simplified view
 
 **Minimum note length**:
-The Notes-mode setting (0.1–4 s, or one note per reference Phrase) below which melody movements merge into the neighbouring note; each note takes the semitone the singer holds longest. A bar between two Note starts that is shorter than this merges too.
+The Notes-mode setting (0.1–4 s in steps of 0.05 s, or one note per reference Phrase) below which melody movements merge into the neighbouring note; each note takes the semitone the singer holds longest. A bar between two Note starts that is shorter than this merges too. It is a floor against blips, not the way the bars are cut. A song opens at the length the singer set for it, else at its **suggested** length, else at 0.15 s. The suggestion is computed once per song (`Melody.suggested_min_note_s`): the longest length, 0.1–0.3 s, at which the bars still follow the reference line within 64 cents on average; it is kept in `player.json` beside the singer's value, never in its place, and marked under the slider. A value the singer set is never replaced by a suggestion.
 _Avoid_: threshold, interval
 
 **Note start**:

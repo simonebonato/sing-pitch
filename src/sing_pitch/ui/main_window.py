@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+import dataclasses
 import math
 import time
 import weakref
@@ -41,6 +42,7 @@ from ..take_store import (last_take_id, load_frames, rescore_take, row_notes, ro
                           saved_config, saved_latency, saved_octave, saved_reference, saved_row, saved_song_times)
 from .eliding import ElidedLabel, eliding_combo
 from .gui_gc import collect_on_the_ui_thread_only
+from .length_slider import NoteLengthSlider
 from .lyrics_view import LyricsStrip
 from .song_axis import SongTimeAxis
 from .timeline import Timeline
@@ -98,7 +100,8 @@ NOTE_LABEL_COLOR = (235, 245, 255)                  # Notes mode: the note name 
 VERDICT_ERAS = 4                                    # Notes mode: the Takes (Passes) before whose verdicts are still drawn
 NOTE_GAP_SAMPLES = 2                                # Notes mode: blank draw samples at the end of a bar, so bars stay apart
 NOTE_LABEL_WIDTH = 270                              # room for "C#4  out of key" at 32 px bold
-NOTE_SLIDER_PHRASE = 41                             # the Minimum note length slider: 1..40 tenths of a second, 41 per Phrase
+NOTE_SLIDER_PER_S = 20                              # the Minimum note length slider: steps of 0.05 s, 2..80 (0.1 to 4 s),
+NOTE_SLIDER_PHRASE = 81                             # and 81 = one note per Phrase
 
 
 def _default_output() -> tuple[str | None, OutputKind]:
@@ -145,12 +148,14 @@ def pass_text(record: TakeRecord) -> str:
 
 
 def length_of_slider(value: int) -> float:
-    """The Minimum note length a slider position stands for: tenths of a second, the far end one note per Phrase."""
-    return PER_PHRASE if value >= NOTE_SLIDER_PHRASE else value / 10
+    """The Minimum note length a slider position stands for: twentieths of a second, the far end one note per Phrase."""
+    return PER_PHRASE if value >= NOTE_SLIDER_PHRASE else value / NOTE_SLIDER_PER_S
 
 
 def slider_of_length(min_note_s: float) -> int:
-    return NOTE_SLIDER_PHRASE if not np.isfinite(min_note_s) else min(40, max(1, round(10 * min_note_s)))
+    if not np.isfinite(min_note_s):
+        return NOTE_SLIDER_PHRASE
+    return min(NOTE_SLIDER_PHRASE - 1, max(2, round(NOTE_SLIDER_PER_S * min_note_s)))
 
 
 def _volume_slider(tip: str) -> QtWidgets.QSlider:
@@ -321,6 +326,7 @@ class MainWindow(QtWidgets.QWidget):
         self._previewing = False                     # the plot shows the Melody preview (no Take, no replay)
         self._preview_clock: LinearClock | None = None   # the preview's: song time = view time + where Start would begin
         self._idle_octave = 0                        # the Octave shift the preview is drawn at (no frames to say)
+        self._length_set_by_singer = False            # the singer moved the Minimum note length slider on this song
         self._preview_start_s: float | None = None   # where the singer moved the preview (click, drag, arrow keys); None =
                                                      # not moved: the Section start, else the song's own first sung spot
         self._keep_plot = False                      # Stop and the end of a replay leave the plot as it is
@@ -470,13 +476,14 @@ class MainWindow(QtWidgets.QWidget):
         self.notes_box = QtWidgets.QCheckBox("Notes")
         self.notes_box.setFocusPolicy(QtCore.Qt.NoFocus)
         self.notes_box.setToolTip("Notes mode: show and score the melody as flat notes on exact semitones")
-        self.note_length_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-        self.note_length_slider.setRange(1, NOTE_SLIDER_PHRASE)
+        self.note_length_slider = NoteLengthSlider()
+        self.note_length_slider.setRange(2, NOTE_SLIDER_PHRASE)
         self.note_length_slider.setValue(slider_of_length(player_settings.DEFAULT_MIN_NOTE_S))
         self.note_length_slider.setFixedWidth(120)
         self.note_length_slider.setFocusPolicy(QtCore.Qt.NoFocus)
         self.note_length_slider.setToolTip("Minimum note length: melody movements shorter than this merge into the "
-                                           "neighbouring note; far right = one note per Phrase")
+                                           "neighbouring note; far right = one note per Phrase. The mark under the "
+                                           "slider is the length suggested for this song.")
         self.note_length_label = QtWidgets.QLabel(format_length(player_settings.DEFAULT_MIN_NOTE_S))
         self.note_length_label.setMinimumWidth(70)
         self.tolerance_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
@@ -504,7 +511,7 @@ class MainWindow(QtWidgets.QWidget):
         self.tracker_box.currentIndexChanged.connect(self._tracker_chosen)   # bound method: a lambda keeps self alive
         self.notes_box.toggled.connect(self._notes_changed)                # bound methods: a lambda keeps self alive
         self.note_length_slider.valueChanged.connect(self._note_length_moved)
-        self.note_length_slider.sliderReleased.connect(self._notes_changed)
+        self.note_length_slider.sliderReleased.connect(self._note_length_released)
         self.speed_box.valueChanged.connect(self._speed_changed)
         self.speed_box.valueChanged.connect(self._remember_player_settings)
         self.speed_box.valueChanged.connect(self._sync_speed_presets)
@@ -1544,13 +1551,16 @@ class MainWindow(QtWidgets.QWidget):
             return
         store = self._player_store()
         if store is not None:
-            store.save(PlayerSettings(self.guide_box.isChecked(), self.guide_slider.value() / 100,
+            kept = store.load()                       # the singer's length stays unless he moved the slider; the
+            store.save(PlayerSettings(self.guide_box.isChecked(), self.guide_slider.value() / 100,   # suggestion is kept
                                       self.backing_slider.value() / 100, self.speed_box.value(),
                                       self.section_box.currentData(), self.octave_box.currentData(),
-                                      self.notes_box.isChecked(), self._note_length(),
+                                      self.notes_box.isChecked(),
+                                      self._note_length() if self._length_set_by_singer else kept.min_note_s,
                                       between="count-in" if self.between_box.currentText() == "Count-in" else "lead-in",
                                       bpm=self._own_bpm(), beats_per_bar=self.beats_box.value(),
-                                      loop=self.loop_box.isChecked()))
+                                      loop=self.loop_box.isChecked(), suggested_min_note_s=kept.suggested_min_note_s,
+                                      suggestion_key=kept.suggestion_key))
 
     def _restore_player_settings(self, *_) -> None:
         """Put the chosen song's saved Guide vocal, volumes and Speed on the controls (the Section is picked by
@@ -1560,7 +1570,8 @@ class MainWindow(QtWidgets.QWidget):
         store = self._player_store()
         if store is None or self._runner is not None:
             return
-        saved = store.load()
+        saved = self._with_suggestion(store, store.load())
+        self._length_set_by_singer = False
         for widget, value in ((self.guide_box, saved.guide_on), (self.guide_slider, round(100 * saved.guide_gain)),
                               (self.backing_slider, round(100 * saved.backing_gain)),
                               (self.speed_box, saved.speed_pct)):
@@ -1574,7 +1585,9 @@ class MainWindow(QtWidgets.QWidget):
         for widget in (self.notes_box, self.note_length_slider):
             widget.blockSignals(True)
         self.notes_box.setChecked(saved.notes)
-        self.note_length_slider.setValue(slider_of_length(saved.min_note_s))
+        self.note_length_slider.setValue(slider_of_length(saved.note_length_s))
+        self.note_length_slider.set_suggested_value(
+            None if saved.suggested_min_note_s is None else slider_of_length(saved.suggested_min_note_s))
         for widget in (self.notes_box, self.note_length_slider):
             widget.blockSignals(False)
         self.note_length_label.setText(format_length(self._note_length()))
@@ -1612,11 +1625,34 @@ class MainWindow(QtWidgets.QWidget):
         except Exception:
             return np.zeros(0), ""
 
+    def _with_suggestion(self, store, saved: PlayerSettings) -> PlayerSettings:
+        """The song's settings with its suggested Minimum note length (#96) up to date: worked out from the Melody and
+        its note starts the first time, and again when either changes (another extraction, new Lyrics), then kept in the
+        store beside the singer's own value, which it never touches. A song that cannot be read keeps what it had."""
+        try:
+            song = Library(self._home).get(self._speed_song())
+            melody = Melody.from_song(song)
+            starts, _ = song_note_starts(song.dir)
+            key = melody.fingerprint(starts)
+            if key != saved.suggestion_key:
+                saved = dataclasses.replace(saved, suggested_min_note_s=melody.suggested_min_note_s(starts),
+                                            suggestion_key=key)
+                store.save(saved)
+        except Exception:
+            pass
+        return saved
+
     def _note_length_moved(self, *_) -> None:
-        """The slider moved: the label follows at once; while it is being dragged the song is reloaded only on release."""
+        """The slider moved: the label follows at once; while it is being dragged the song is reloaded only on release.
+        A move that is not a drag is the singer's own choice for this song (the restore moves it with signals blocked)."""
         self.note_length_label.setText(format_length(self._note_length()))
         if not self.note_length_slider.isSliderDown():
+            self._length_set_by_singer = True
             self._notes_changed()
+
+    def _note_length_released(self, *_) -> None:
+        self._length_set_by_singer = True
+        self._notes_changed()
 
     def _notes_changed(self, *_) -> None:
         self.note_length_label.setText(format_length(self._note_length()))

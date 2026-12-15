@@ -161,8 +161,8 @@ def test_a_rescore_against_a_given_reference_records_that_references_mode_not_th
     assert (as_notes.note_mode, as_notes.min_note_s) == ("on", PER_PHRASE)
 
 
-def test_a_notes_row_with_a_lost_length_stays_notes_at_the_default_length():
-    from sing_pitch.library.player_settings import DEFAULT_MIN_NOTE_S
+def test_a_notes_row_with_a_lost_length_stays_notes_at_the_length_it_was_always_read_as():
+    from sing_pitch.library.player_settings import LEGACY_MIN_NOTE_S as DEFAULT_MIN_NOTE_S      # 0.3 s: the old default
     from sing_pitch.take_store import row_notes
 
     for cell in ("", "oops", None):
@@ -251,7 +251,7 @@ def test_notes_mode_and_its_length_are_remembered_per_song(tmp_path):
 
 
 def notes_window(qtbot, tmp_path, length_value, start=True, audio=None):
-    """A window with Notes mode ticked at the slider value given (1..40 = tenths of a second, 41 = per Phrase); mid-Take
+    """A window with Notes mode ticked at the slider value given (2..80 = twentieths of a second, 81 = per Phrase); mid-Take
     when start, the song-time log the test's own (see test_centred_playhead.running)."""
     from sing_pitch.ui import MainWindow
 
@@ -281,9 +281,9 @@ def notes_window(qtbot, tmp_path, length_value, start=True, audio=None):
 
 
 def test_the_controls_name_the_length_and_lock_during_a_take(qtbot, tmp_path):
-    win, song, _ = notes_window(qtbot, tmp_path, 41, start=False)
+    win, song, _ = notes_window(qtbot, tmp_path, 81, start=False)
     assert win.note_length_label.text() == "per Phrase"
-    win.note_length_slider.setValue(3)
+    win.note_length_slider.setValue(6)
     assert win.note_length_label.text() == "0.3 s"
     saved = Library(tmp_path).player_settings(song.id).load()
     assert (saved.notes, saved.min_note_s) == (True, 0.3)
@@ -294,21 +294,21 @@ def test_the_controls_name_the_length_and_lock_during_a_take(qtbot, tmp_path):
 
 
 def test_dragging_the_length_slider_only_moves_the_label_until_it_is_released(qtbot, tmp_path):
-    win, song, _ = notes_window(qtbot, tmp_path, 3, start=False)
+    win, song, _ = notes_window(qtbot, tmp_path, 8, start=False)    # 0.4 s: not the song's suggestion, so setting it is a change
     previews = []
     win._preview_song = lambda *_: previews.append(1)          # the test's own spy (not on a window method slot)
     win.note_length_slider.setSliderDown(True)
-    for v in (4, 5, 6):
+    for v in (10, 12, 14):
         win.note_length_slider.setValue(v)
-    assert win.note_length_label.text() == "0.6 s" and previews == []              # the label follows live
-    assert Library(tmp_path).player_settings(song.id).load().min_note_s == 0.3     # nothing saved or reloaded yet
+    assert win.note_length_label.text() == "0.7 s" and previews == []              # the label follows live
+    assert Library(tmp_path).player_settings(song.id).load().min_note_s == 0.4     # nothing saved or reloaded yet
     win.note_length_slider.setSliderDown(False)                                    # released
     assert previews == [1]
-    assert Library(tmp_path).player_settings(song.id).load().min_note_s == 0.6
+    assert Library(tmp_path).player_settings(song.id).load().min_note_s == 0.7
 
 
 def test_the_notes_controls_are_locked_during_a_replay_and_the_preview_follows_them_afterwards(qtbot, tmp_path):
-    win, song, _ = notes_window(qtbot, tmp_path, 3, start=False)
+    win, song, _ = notes_window(qtbot, tmp_path, 6, start=False)
     eng = TakeEngine(Melody.from_song(song).notes(0.3), song_clock=LinearClock(0.0))
     eng.push(voice_following(SLIGHTLY_FLAT[:3], 0.0))
     save_take(tmp_path, eng.stop())
@@ -326,7 +326,7 @@ def visible_labels(win):
 
 
 def test_live_the_melody_is_drawn_as_labelled_bars_on_exact_semitones_in_both_halves(qtbot, tmp_path):
-    win, _, log = notes_window(qtbot, tmp_path, 3)
+    win, _, log = notes_window(qtbot, tmp_path, 6)
     log.append(round(10 * SR), 0.0)                          # 10 s rendered from the song start
     offset = win._draw_clock().offset_s
     now = 10.0 + offset - LATENCY
@@ -355,7 +355,7 @@ def test_live_the_melody_is_drawn_as_labelled_bars_on_exact_semitones_in_both_ha
 
 
 def test_an_unscored_dip_inside_a_note_neither_doubles_its_label_nor_trims_the_bar(qtbot, tmp_path):
-    win, _, _ = notes_window(qtbot, tmp_path, 3, start=False)
+    win, _, _ = notes_window(qtbot, tmp_path, 6, start=False)
     win._melody = win._reference()
     x = np.arange(0.0, 3.0, 0.01)                                     # notes 57, 58, 59: one second each
     midi, _ = win._melody.sample(x)
@@ -369,7 +369,7 @@ def test_an_unscored_dip_inside_a_note_neither_doubles_its_label_nor_trims_the_b
 
 
 def test_label_items_are_reused_not_created_every_frame(qtbot, tmp_path):
-    win, _, log = notes_window(qtbot, tmp_path, 3)
+    win, _, log = notes_window(qtbot, tmp_path, 6)
     log.append(round(10 * SR), 0.0)
     offset = win._draw_clock().offset_s
     win._draw_melody(10.0 + offset - LATENCY)
@@ -380,7 +380,7 @@ def test_label_items_are_reused_not_created_every_frame(qtbot, tmp_path):
 
 
 def test_a_line_take_draws_no_labels(qtbot, tmp_path):
-    win, _, log = notes_window(qtbot, tmp_path, 3, start=False)
+    win, _, log = notes_window(qtbot, tmp_path, 6, start=False)
     win.notes_box.setChecked(False)
     win.toggle()
     qtbot.waitUntil(lambda: hasattr(win._runner.song_clock, "output_at_input_zero_s"), timeout=3000)
@@ -394,8 +394,8 @@ def test_a_line_take_draws_no_labels(qtbot, tmp_path):
 
 def test_a_notes_take_is_saved_as_notes_and_replays_as_bars(qtbot, tmp_path):
     audio = np.concatenate([quiet(0.2 + LATENCY)] + [harmonic(hz_at(c + 20), d) for c, d in SLIGHTLY_FLAT[:3]])
-    win, song, log = notes_window(qtbot, tmp_path, 41, start=False, audio=audio)
-    win.note_length_slider.setValue(5)
+    win, song, log = notes_window(qtbot, tmp_path, 81, start=False, audio=audio)
+    win.note_length_slider.setValue(10)
     log.append(round(10 * SR), 0.0)
     win.toggle()
     qtbot.waitUntil(lambda: hasattr(win._runner.song_clock, "output_at_input_zero_s"), timeout=3000)
