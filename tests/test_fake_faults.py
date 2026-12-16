@@ -315,7 +315,7 @@ def test_a_slow_step_at_the_stop_leaves_a_loss_no_timeline_can_show(monkeypatch)
     hub = run_result[0]
     assert len(forced_stops) == 1                                             # the stop really came, from the hub
     shown = check_the_lost_steps(run_result, seen)
-    assert hub.lost_in_steps - shown.mic_lost >= 1 and hub.lost_out_steps - shown.dac_lost >= 1    # the slow step really cost some
+    assert hub.lost_in_steps > shown.mic_lost and hub.lost_out_steps > shown.dac_lost     # the slow step cost some
 
 
 def test_without_faults_a_held_gil_loses_nothing():
