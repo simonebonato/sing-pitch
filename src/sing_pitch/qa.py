@@ -191,6 +191,64 @@ class QA:
         self.window.timeline.seek_requested.emit(float(song_s))
         self._app.processEvents()
 
+    def move_playhead(self, song_s: float) -> None:
+        """What grabbing the Timeline's playhead and moving it to song_s does, still held (not dropped)."""
+        line = self.window.timeline._playhead
+        line.moving = True
+        line.setPos(float(song_s))
+        line.sigDragged.emit(line)
+        self._app.processEvents()
+
+    def drag_playhead(self, song_s: float) -> None:
+        """What grabbing the Timeline's playhead, moving it to song_s and dropping it there does."""
+        self.move_playhead(song_s)
+        line = self.window.timeline._playhead
+        line.moving = False
+        line.sigPositionChangeFinished.emit(line)
+        self._app.processEvents()
+
+    def preview_at(self) -> float | None:
+        """Song time the idle preview stands at (None: no Melody preview). Start begins there when the singer moved it
+        (a click, a drag, the arrow keys, Listen) and no Section is set; a set Section's start wins, and a song silent at
+        its opening previews one second before its first sung note while Start begins at 0."""
+        return self.window.preview_at_s
+
+    @property
+    def paused(self) -> bool:
+        """The song (of a Take, a Listen or a replay) is paused."""
+        return self.window._paused
+
+    @property
+    def replaying(self) -> bool:
+        """A saved Take is being replayed on the plot."""
+        return self.window._replay is not None
+
+    def pass_index(self) -> int | None:
+        """The Pass of the loop playing (1 = the first; 0 without a loop); None with no song playing."""
+        backing = self.window._backing
+        return None if backing is None else backing.pass_index
+
+    def speed_ready(self, percent: int) -> bool:
+        """The chosen song's stems at this Speed are prepared and loaded: a Start or Listen at it begins at once."""
+        ready = self.window._speed_ready
+        return ready is not None and ready[:2] == (self.window.song_box.currentData(), percent)
+
+    @property
+    def listening(self) -> bool:
+        """Listen is playing the song (no Take: nothing scored or saved)."""
+        return self.window._listening
+
+    def note_length_s(self) -> float:
+        """The Minimum note length the slider is at, in seconds (math.inf: one note per Phrase)."""
+        return self.window._note_length()
+
+    def suggested_note_length_s(self) -> float | None:
+        """The length the slider marks as the song's suggestion (None: no mark)."""
+        from .ui.main_window import length_of_slider
+
+        mark = self.window.note_length_slider.suggested_value
+        return None if mark is None else length_of_slider(mark)
+
     def mark_section(self, start_s: float, end_s: float) -> None:
         """What a drag across the Timeline from start_s to end_s does: the unsaved mark."""
         self.window.timeline.section_marked.emit(float(start_s), float(end_s))
@@ -240,6 +298,34 @@ class QA:
         ref_x, ref_midi = xy(w._ref_curve)
         return dict(voice_t=voice_t, voice_midi=voice_midi, reference_x=ref_x, reference_midi=ref_midi,
                     now=w._now_line.value(), x_range=tuple(w._plot.viewRange()[0]))
+
+    def axis_labels(self) -> list[tuple[float, str]]:
+        """The plot's x-axis tick labels as drawn now: (view time of the tick, its m:ss label), left to right."""
+        w = self.window
+        axis = w._plot.getAxis("bottom")
+        lo, hi = w._plot.viewRange()[0]
+        out = []
+        for spacing, values in axis.tickValues(lo, hi, max(axis.width(), 1.0)):
+            out += zip(values, axis.tickStrings(values, 1.0, spacing))
+        return sorted((float(v), label) for v, label in out)
+
+    def lyrics_shown(self) -> dict:
+        """What the Lyrics row shows now: the line's text (None: no line), the index of the word lit (-1: none yet,
+        the number of words: all sung) and whether the line is only coming up (shown dim, nothing lit)."""
+        m = self.window._lyrics_view.current
+        return dict(line=None if m.line is None else m.line.text, word=m.word, upcoming=m.upcoming)
+
+    def song_heard(self, at: float | None = None) -> float | None:
+        """The song time in the headphones now (or at hub time `at`, a hub.now() read earlier), from the fake output's
+        own record of which frame it played when (one output latency ago, as display_error_s reads it): the truth the
+        window's song clock is measured against. None without a Melody Take or while the song is paused."""
+        w = self.window
+        runner, backing = w._runner, w._backing
+        if runner is None or backing is None:
+            return None
+        out_latency = runner._latency_s - getattr(runner._source, "latency_s", 0.0)
+        frame = self.hub.output_frame_at((self.hub.now() if at is None else at) - out_latency)
+        return None if frame is None else backing.song_log.song_time(frame / self.hub.sample_rate)
 
     def display_error_s(self) -> float | None:
         """Song time the window puts under the centre line minus the song time heard at that same moment (#49). The

@@ -32,6 +32,10 @@ class FakeBacking:
         self.speeds.append((speed, backing, vocal))
 
     paused = False
+    start_s = 0.0
+
+    def set_start(self, song_s):                 # where the song begins (browsed to, or a Section's start)
+        self.start_s = song_s
 
     def pause(self):
         self.paused = True

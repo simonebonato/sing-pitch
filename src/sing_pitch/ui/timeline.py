@@ -7,7 +7,7 @@ Sections: a left-button drag across the strip marks one (a `pg.LinearRegionItem`
 dragged, and whose body can be dragged as a whole). A finished drag emits `section_marked(start, end)`, a finished
 edit of the shown Section `section_changed(start, end)`; the window decides what they mean (save, loop). A click outside the Section still seeks.
 While the Section loops (`set_looping`) it is drawn brighter, with a solid edge. The playhead can be grabbed and dragged: it follows the
-mouse and the drop emits `seek_requested`."""
+mouse, emits `scrubbed(song_s)` as it moves (the idle preview follows it live) and the drop emits `seek_requested`."""
 from __future__ import annotations
 
 import weakref
@@ -60,7 +60,8 @@ class _TimelineView(pg.ViewBox):
 
 
 class Timeline(pg.GraphicsLayoutWidget):
-    seek_requested = QtCore.Signal(float)        # song time (s) the user clicked
+    seek_requested = QtCore.Signal(float)        # song time (s) the user clicked, or dropped the playhead at
+    scrubbed = QtCore.Signal(float)              # song time (s) the playhead is being dragged over, not dropped yet
     section_marked = QtCore.Signal(float, float)    # (start, end) of a new Section dragged across the strip
     section_changed = QtCore.Signal(float, float)   # (start, end) after he moved the shown Section's edges or body
 
@@ -79,6 +80,7 @@ class Timeline(pg.GraphicsLayoutWidget):
         self._playhead.setZValue(10)
         self.plot.addItem(self._playhead)
         self._playhead.sigPositionChangeFinished.connect(self._playhead_dropped)
+        self._playhead.sigDragged.connect(self._playhead_dragged)
         self.region = pg.LinearRegionItem((0.0, 1.0), brush=SECTION_BRUSH, swapMode="sort")
         self.region.setZValue(5)
         self.region.setVisible(False)
@@ -119,7 +121,14 @@ class Timeline(pg.GraphicsLayoutWidget):
             self._playhead.setPos(song_s)
 
     def _playhead_dropped(self, *_) -> None:
-        self.seek_requested.emit(float(min(max(self._playhead.value(), 0.0), self._duration)))
+        self.seek_requested.emit(self._playhead_in_song())
+
+    def _playhead_dragged(self, *_) -> None:
+        if self._playhead.moving:                       # still held: the drop comes as seek_requested
+            self.scrubbed.emit(self._playhead_in_song())
+
+    def _playhead_in_song(self) -> float:
+        return float(min(max(self._playhead.value(), 0.0), self._duration))
 
     @property
     def looping(self) -> bool:

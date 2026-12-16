@@ -248,6 +248,11 @@ class Transport:
         self._seeks.append((song_s, keep))
         return keep
 
+    def start_at(self, song_s: float) -> None:
+        """Begin the song at song_s (original seconds, clamped to the song) instead of its start. Only before the first
+        block is rendered: it is where the song starts, not a jump, so no "jumped" event is reported."""
+        self._n = min(max(0, round(float(song_s) * self._sr)), self._song_frames)
+
     def set_loop(self, loop: Loop | None) -> None:
         """Loop this Section from the next block (None = stop looping, the song runs on). Turning it on goes straight
         to start - Lead-in (or the Count-in) as Pass 1; at the Section end the song wraps back there and the next Pass

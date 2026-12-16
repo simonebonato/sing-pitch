@@ -77,7 +77,8 @@ def test_a_row_saved_by_41_reads_as_the_per_frame_timing_window():
 def test_the_new_columns_go_at_the_end_of_the_table():
     from sing_pitch.take_store import COLUMNS
 
-    assert COLUMNS[-4:] == ("tolerance_cents", "timing_window_s", "note_scoring", "timing_shift_ms")
+    first = COLUMNS.index("tolerance_cents")           # later columns (note_starts) come after these, never between
+    assert COLUMNS[first:first + 4] == ("tolerance_cents", "timing_window_s", "note_scoring", "timing_shift_ms")
 
 
 # --- History --------------------------------------------------------------------------------------------------------

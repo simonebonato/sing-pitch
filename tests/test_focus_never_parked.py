@@ -61,7 +61,7 @@ def test_while_typing_a_name_space_is_a_space_and_does_not_pause(qa):
     typing_in_the_name_field(qa)
     key(qa.widget("section_name_edit"), "Space")
     QTest.keyClicks(qa.widget("section_name_edit"), "c")
-    assert qa.text("section_name_edit") == "ab c" and not qa.window._paused
+    assert qa.text("section_name_edit") == "ab c" and not qa.paused
     qa.stop_take()
 
 
@@ -170,6 +170,6 @@ def test_space_in_the_history_window_pauses_the_take_too(qa):
     history.activateWindow()
     qa.wait_until(lambda: QtWidgets.QApplication.activeWindow() is history, timeout_s=5)
     key(history, "Space")
-    assert qa.window._paused
+    assert qa.paused
     qa.window.toggle_pause()
     qa.stop_take()
