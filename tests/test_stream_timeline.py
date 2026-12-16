@@ -54,6 +54,29 @@ def test_a_lost_block_is_one_anchor_one_glitch_and_the_frames_after_it_are_heard
     assert t.stream(gap_start + 2 * BLOCK) == approx(101 * BLOCK)
 
 
+def counted_lost_steps(pattern, clean_chunks=94):
+    """Lost steps (in chunks) a mic timeline counts after `clean_chunks` on-time ones, then `pattern`: one character
+    per hub step, 'd' delivered with its stamp, 'L' lost (no chunk, its time passes)."""
+    times = StreamTimeline(clock=None)
+    delivered = 0
+    for step, what in enumerate("d" * clean_chunks + pattern):
+        if what == "d":
+            times.add(delivered * CHUNK, step * CHUNK)
+            delivered += 1
+    return times.glitches, times.lost_s / CHUNK
+
+
+def test_a_lost_mic_step_is_counted_only_once_two_on_time_chunks_in_a_row_come_after_it():
+    """The rule the deadline tests (tests/test_fake_faults.py) count on: the first stamp after a loss is a tentative
+    anchor, the next chunk that agrees with it confirms the jump. Lost steps with fewer than two chunks after them
+    (the end of a run, a stream stopped inside the loss) are never counted."""
+    assert counted_lost_steps("LLLd") == (0, 0)                      # one chunk after the loss: not yet counted
+    assert counted_lost_steps("LLLdd") == (1, approx(3))             # two chunks: the jump of 3 steps is confirmed
+    assert counted_lost_steps("LLLddLL") == (1, approx(3))           # later lost steps with nothing after them: no
+    assert counted_lost_steps("LdLdd") == (1, approx(2))             # lost, delivered, lost, delivered, delivered:
+    assert counted_lost_steps("LLdLdd") == (1, approx(3))            # one jump, with the lost steps of both gaps
+
+
 def test_slow_drift_is_followed_within_the_tolerance_and_is_not_a_glitch():
     t = steady_output(3000, drift_ppm=200)               # 64 s, 13 ms of drift in all
     assert t.glitches == 0 and 2 < len(t) < 60
