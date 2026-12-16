@@ -60,7 +60,9 @@ class HistoryView(QtWidgets.QWidget):
         self.min_length_box.setRange(1, 3600)
         self.min_length_box.setSuffix(" s")
         self.min_length_box.setValue(SHORT_TAKE_S)
-        self.min_length_box.setToolTip("The shortest Take still shown when Hide Takes under is ticked")
+        min_tip = "The shortest Take still shown when Hide Takes under is ticked, in seconds"
+        self.min_length_box.setToolTip(min_tip)
+        self.min_length_box.lineEdit().setToolTip(min_tip)
         self.refresh_button = QtWidgets.QPushButton("Refresh")
         for box, tip in ((self.reference_box, "Show only Takes against this Reference"),
                          (self.song_box, "Show only Takes of this song (Melody Takes)"),
@@ -118,12 +120,15 @@ class HistoryView(QtWidgets.QWidget):
             for w in items:
                 row.addWidget(w)
             row.addStretch(1)
-        more.addWidget(self.hide_short_box)
-        more.addWidget(self.min_length_box)
         more.addWidget(self.refresh_button)
+        length_row = QtWidgets.QHBoxLayout()                       # its own row: the two above must stay narrowable
+        length_row.addWidget(self.hide_short_box)
+        length_row.addWidget(self.min_length_box)
+        length_row.addStretch(1)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(top)
         layout.addLayout(more)
+        layout.addLayout(length_row)
         layout.addWidget(self.empty_label, 1)
         layout.addWidget(self.plot_widget, 2)
         layout.addWidget(self.takes_table, 1)

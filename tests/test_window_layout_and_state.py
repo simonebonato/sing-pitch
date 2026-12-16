@@ -409,4 +409,5 @@ def test_every_control_of_the_history_window_has_a_tooltip(qtbot, tmp_path):
     view = HistoryView(tmp_path)
     qtbot.addWidget(view)
     controls = controls_of(view)
-    assert len(controls) == 9 and [w for w in controls if not w.toolTip().strip()] == []
+    # 7 filters, Refresh, Replay, the Hide-under tick, its spin box and the spin box's own text field
+    assert len(controls) == 12 and [w for w in controls if not w.toolTip().strip()] == []
