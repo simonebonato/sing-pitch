@@ -1,6 +1,8 @@
 """The fake hardware's faults (#49) do what a real device does under load, and its timestamps tell the truth."""
 import math
+import threading
 import time
+from contextlib import contextmanager
 from typing import NamedTuple
 
 import numpy as np
@@ -83,6 +85,10 @@ DEADLINE_OUT_MS, DEADLINE_IN_MS = 20, 60            # the real-time deadlines of
 DEADLINES = f"deadline={DEADLINE_OUT_MS}:{DEADLINE_IN_MS}"
 UNDERFLOW_EVERY_S, UNDERFLOW_MS = 0.5, 40           # the underflow test's fault
 UNDERFLOW_STEPS = math.ceil(UNDERFLOW_MS / 1000 * SR / STEP)       # 40 ms is 7.5 steps: 8 are lost (as _Periodic)
+CLOCK_GAP_S = 0.003                                 # the sleep between the two reads of the hub clock
+HELD_UP_AT_S = 0.1                                  # the clock tests hold the hub thread at its first step after this
+HELD_UP_STEPS = 2.5                                 # steps of wall time that pass while it is held (CI saw 2.3 steps)
+CATCH_UP_TIMEOUT_S = 5.0
 UNDERFLOW_RUNS = 4                                  # in 2 s of app time, the 4th one starts at 2.0 s: at the stop
 
 
@@ -377,18 +383,113 @@ def test_without_faults_a_held_gil_loses_nothing():
     assert hub.lost_out_steps == hub.lost_in_steps == 0 and len(dac_jumps(dacs)) == 0
 
 
+class ClockReads(NamedTuple):
+    """Two reads of hub.now() and what the hub's own pace and frames say around them (seconds of app time)."""
+    a: float
+    b: float
+    wall: float            # wall time from just before a to just after b
+    a_lag: float           # at most how far a sat behind the frame due by the wall clock when it was read
+    frame_before_b: float  # the frame the hub had stepped to just before b was read
+    stepped: bool          # the hub stepped between the two reads
+
+
+def due_s(hub, wall_now):
+    """The frame the wall clock says is playing at wall_now, from the pace the hub counts from (as now() does)."""
+    start, start_frame = hub._pace
+    return (start_frame + (wall_now - start) * hub.time_scale * SR) / SR
+
+
+def read_the_hub_clock_twice(hub, after_a=lambda: None, before_b=lambda: None):
+    """a = hub.now(), then CLOCK_GAP_S later b = hub.now(). after_a runs right after a, before_b right before b."""
+    wall_start = time.perf_counter()
+    a = hub.now()
+    wall_after_a = time.perf_counter()
+    frame_after_a = hub._frame
+    after_a()
+    time.sleep(CLOCK_GAP_S)
+    before_b()
+    frame_before_b = hub._frame
+    b = hub.now()
+    wall = time.perf_counter() - wall_start
+    a_lag = max(0.0, due_s(hub, wall_after_a) - a)
+    return ClockReads(a, b, wall, a_lag, frame_before_b / SR, frame_before_b > frame_after_a)
+
+
+def check_the_hub_clock(hub, reads):
+    """What the clock promises. Returns which case ran: "stepped" (the hub stepped between the reads) or "no_step".
+
+    b - a is at most the wall time that really passed plus how far behind its due frame a was read, not plus one fixed
+    step. now() is the frame due by the wall clock, held between the last frame stepped to and one step below it. Under
+    load (the rest of the file running, a busy machine) the hub thread can run more than a step late. Then a is held at
+    the old frame, far below the frame due, the thread catches up before b is read, and b - a is the wall time plus the
+    whole lag (CI saw 19.8 ms for 7.4 ms of wall, 2.3 steps). b is never ahead of what the hub has played, and at most
+    one step behind the frame it had stepped to. The clock must move whenever the hub stepped between the reads; when it
+    did not, a stalled hub holds now() at one frame, so it may then only not go backwards."""
+    moved = reads.b - reads.a
+    assert moved <= reads.wall * hub.time_scale + reads.a_lag + 1e-9
+    assert reads.frame_before_b - STEP / SR <= reads.b <= hub.now_s + 1e-9
+    if reads.stepped:
+        assert moved > 0.0
+        return "stepped"
+    assert moved >= 0.0
+    return "no_step"
+
+
+@contextmanager
+def hub_held_up(monkeypatch):
+    """A hub whose thread is held inside one step (the first after HELD_UP_AT_S) while HELD_UP_STEPS steps of wall time
+    pass, as a thread that is descheduled for a while is on a busy machine. Yields the hub and the event that lets the
+    thread run on; it is let go at the end whatever happens."""
+    held, release = threading.Event(), threading.Event()
+    held_up = []
+
+    def hold(hub, seen):
+        if not held_up and hub._frame / SR >= HELD_UP_AT_S:
+            held_up.append(len(seen))
+            held.set()
+            release.wait(CATCH_UP_TIMEOUT_S)
+
+    record_the_steps(monkeypatch, lambda hub: (False, False), hold)
+    hub = FakeAudioHub(time_scale=1.0)
+    try:
+        assert held.wait(CATCH_UP_TIMEOUT_S) and len(held_up) == 1
+        time.sleep(HELD_UP_STEPS * STEP / SR)
+        yield hub, release
+    finally:
+        release.set()
+        hub.close()
+
+
+def wait_until_the_hub_has_caught_up(hub):
+    """Until the hub has stepped to a frame the wall clock has not reached yet (as it is in a step, normally)."""
+    deadline = time.perf_counter() + CATCH_UP_TIMEOUT_S
+    while due_s(hub, time.perf_counter()) >= hub._frame / SR:
+        assert time.perf_counter() < deadline
+        time.sleep(0.0005)
+
+
+def test_a_hub_thread_more_than_two_steps_late_makes_the_clock_move_by_the_wall_time_plus_the_lag(monkeypatch):
+    with hub_held_up(monkeypatch) as (hub, release):
+        reads = read_the_hub_clock_twice(hub, release.set, lambda: wait_until_the_hub_has_caught_up(hub))
+        assert reads.a_lag > 2 * STEP / SR                              # the hub really was late when a was read
+        assert reads.b - reads.a > reads.wall + STEP / SR               # the old bound (wall + one step) fails here
+        assert check_the_hub_clock(hub, reads) == "stepped"
+
+
+def test_a_hub_thread_stalled_for_the_whole_interval_holds_the_clock_at_one_frame(monkeypatch):
+    with hub_held_up(monkeypatch) as (hub, release):
+        reads = read_the_hub_clock_twice(hub)
+        assert reads.a_lag > 2 * STEP / SR and reads.wall >= CLOCK_GAP_S
+        assert check_the_hub_clock(hub, reads) == "no_step"
+        assert reads.b == reads.a                                       # held at the last frame stepped to
+
+
 def test_the_hub_clock_runs_between_steps_and_matches_the_output_timestamps():
-    """Measured against the wall time that really passed: a 3 ms sleep took 27 ms on macOS CI, and the clock rightly
-    moved 27 ms."""
+    """Measured against the wall time that really passed (a 3 ms sleep took 27 ms on macOS CI and the clock rightly
+    moved 27 ms), plus how far behind its due frame a was read: see check_the_hub_clock."""
     hub = FakeAudioHub(time_scale=1.0)
     try:
         time.sleep(0.1)
-        w0 = time.perf_counter()
-        a = hub.now()
-        time.sleep(0.003)
-        b = hub.now()
-        wall = time.perf_counter() - w0
-        assert 0.0 < b - a <= wall + STEP / SR          # moves with the wall clock (a may sit up to a step behind)
-        assert hub.now_s - STEP / SR <= b <= hub.now_s + 1e-9   # never ahead of what is played
+        assert check_the_hub_clock(hub, read_the_hub_clock_twice(hub)) in ("stepped", "no_step")
     finally:
         hub.close()
