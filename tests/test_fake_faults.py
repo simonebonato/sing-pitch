@@ -188,6 +188,23 @@ def underflow_run(monkeypatch, stop_after_played_steps=None):
     return run(f"underflow={UNDERFLOW_EVERY_S}:{UNDERFLOW_MS}", seconds=seconds), seen, forced_stops
 
 
+def late_start_run(monkeypatch, late_steps):
+    """A run whose first `late_steps` steps with streams open run 100 ms late, as a thread that wakes late does on a
+    slow runner (macOS CI: the first step ran 24.9 ms late, past the 20 ms output deadline). The hub's lateness is set
+    in the recorder's before-step hook, so the record and the hub see the same number. Both deadlines are passed (the
+    mic's is 60 ms), so the output and the mic each lose those steps before they have played or delivered any. Returns
+    the run, `seen` and `forced` (the index in `seen` of each step forced late)."""
+    forced = []
+
+    def late(hub, seen):
+        if hub._outputs and hub._inputs and len(forced) < late_steps:
+            hub._late_s = 0.1
+            forced.append(len(seen))
+
+    seen = record_the_steps(monkeypatch, deadline_rules, late)
+    return run(DEADLINES, seconds=0.3, scale=1.0), seen, forced
+
+
 class ClockCounts(NamedTuple):
     """The lost steps that count, and the glitches, each clock can show, from a record of the steps."""
     dac_lost: int          # lost output steps the callbacks' DAC times jump over
@@ -198,11 +215,13 @@ class ClockCounts(NamedTuple):
     mic_glitches: int
 
 
-def before_the_last(lost, delivered_in_a_row):
-    """The flags of `lost` that `delivered_in_a_row` delivered steps in a row come after: the ones a clock can show."""
+def between_first_and_last_played(lost, delivered_in_a_row):
+    """The flags of `lost` a clock can show: after the first played step (a loss needs a step before it that anchors
+    the clock) and before the last `delivered_in_a_row` played steps in a row (the ones that show it)."""
+    first = next((i for i, flag in enumerate(lost) if not flag), len(lost))
     last = max((i for i in range(len(lost) - delivered_in_a_row + 1) if not any(lost[i:i + delivered_in_a_row])),
                default=0)
-    return lost[:last]
+    return lost[first:last]
 
 
 def runs_of(lost):
@@ -223,11 +242,14 @@ def lost_steps_the_streams_can_show(seen):
     played step after it is enough. Output, StreamTimeline and mic, StreamTimeline: the first stamp after a loss is a
     tentative anchor and the next one that agrees with it confirms the loss, so a loss shows once two played steps in
     a row come after it (a lost step makes no callback and adds no stamp). Lost steps after that are the hub's, not the
-    clocks' to count. A run of lost steps at the stop, or a stop one played step after it, is therefore not an error
-    of the clock."""
+    clocks' to count. So are lost steps before the first played step: a DAC jump needs a callback before it, and the
+    first stamp of a StreamTimeline only anchors. A run of lost steps at the start or the stop, or a stop one played
+    step after one, is therefore not an error of the clock."""
     out_lost = [step.lost_out for step in seen if step.out_open]
     in_lost = [step.lost_in for step in seen if step.in_open]
-    dac, timeline, mic = before_the_last(out_lost, 1), before_the_last(out_lost, 2), before_the_last(in_lost, 2)
+    dac = between_first_and_last_played(out_lost, 1)
+    timeline = between_first_and_last_played(out_lost, 2)
+    mic = between_first_and_last_played(in_lost, 2)
     return ClockCounts(sum(dac), runs_of(dac), sum(timeline), glitches_of(timeline), sum(mic), glitches_of(mic))
 
 
@@ -322,6 +344,29 @@ def test_a_slow_step_at_the_stop_leaves_a_loss_no_timeline_can_show(monkeypatch)
     assert len(forced_stops) == 1                                             # the stop really came, from the hub
     counts = check_the_lost_steps(run_result, seen)
     assert hub.lost_in_steps > counts.mic_lost and hub.lost_out_steps > counts.dac_lost     # the slow step cost some
+
+
+@pytest.mark.parametrize("late_steps", [1, 2])
+def test_a_loss_before_the_first_played_step_is_in_no_clock(monkeypatch, late_steps):
+    """The first steps with the streams open run late and are lost, before the output has played or the mic delivered
+    anything. The hub counts them. No clock can show them: a DAC jump needs a callback before it and after it, and the
+    first stamp of a StreamTimeline only anchors it (a lost step adds no stamp). The first steps of macOS CI run
+    15c3a17 were such a loss, one step short in the DAC times against a count that included it."""
+    run_result, seen, forced = late_start_run(monkeypatch, late_steps)
+    hub, out, mic, dacs, _ = run_result
+    assert len(forced) == late_steps and all(seen[i].lost_out and seen[i].lost_in and seen[i].out_open for i in forced)
+    counts = check_the_lost_steps(run_result, seen)
+    assert hub.lost_out_steps >= late_steps and hub.lost_in_steps >= late_steps
+    assert counts.dac_lost <= hub.lost_out_steps - late_steps and counts.mic_lost <= hub.lost_in_steps - late_steps
+
+
+def test_the_rule_leaves_out_the_losses_before_the_first_played_step_and_after_the_last_it_can_confirm():
+    def steps(flags):          # L = lost, p = played; both streams open
+        return [HubStep(c == "L", c == "L", True, True, 0.0) for c in flags]
+
+    assert lost_steps_the_streams_can_show(steps("LLpppp")) == ClockCounts(0, 0, 0, 0, 0, 0)
+    assert lost_steps_the_streams_can_show(steps("LppLLppp")) == ClockCounts(2, 1, 2, 1, 2, 1)
+    assert lost_steps_the_streams_can_show(steps("LppLLpL")) == ClockCounts(2, 1, 0, 0, 0, 0)
 
 
 def test_without_faults_a_held_gil_loses_nothing():
