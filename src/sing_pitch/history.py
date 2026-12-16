@@ -80,8 +80,8 @@ class History:
                tolerance: float | None = None, min_duration_s: float | None = None) -> Series:
         """The Takes matching every filter given (None = any). section: a Section name, or WHOLE_SONG for Takes that
         were not a Pass. tolerance: the Tolerance in cents the Takes were scored with. min_duration_s: Takes that ran
-        less are left out, except Passes (as long as their Section, so a short one is no false start) and Takes whose
-        length is unknown."""
+        less (as shown, in whole seconds) are left out, except Passes (as long as their Section, so a short one is no
+        false start) and Takes whose length is unknown."""
         pts = [p for p in self._points
                if (reference is None or p.reference == reference) and (song is None or p.song == song)
                and (guide_vocal is None or p.guide_vocal == guide_vocal) and (speed is None or p.speed_pct == speed)
@@ -89,7 +89,7 @@ class History:
                and (note_mode is None or p.note_mode == note_mode)
                and (tolerance is None or p.tolerance_cents == tolerance)
                and (min_duration_s is None or p.pass_index is not None or p.duration_s is None
-                    or p.duration_s >= min_duration_s)]
+                    or round(p.duration_s) >= min_duration_s)]       # the length as shown (whole seconds)
         return Series([p.started_at for p in pts], [p.pct_in_tune for p in pts], [p.median_abs_cents for p in pts],
                       tolerance_cents=[p.tolerance_cents for p in pts], points=pts)
 

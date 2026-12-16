@@ -117,3 +117,11 @@ def test_hiding_short_takes_keeps_the_passes_of_a_short_section(qtbot, tmp_path)
     qtbot.addWidget(v)
     v.hide_short_box.setChecked(True)
     assert [v.takes_table.item(r, 0).data(0x0100) for r in range(v.takes_table.rowCount())] == ["pass"]
+
+
+def test_a_take_that_shows_as_the_chosen_length_is_not_hidden_by_it(qtbot, tmp_path):
+    write_table(tmp_path, [whole_row("almost", 10, "14.6"), whole_row("short", 20, "14.4")])     # shown 0:15 and 0:14
+    v = HistoryView(tmp_path)
+    qtbot.addWidget(v)
+    v.hide_short_box.setChecked(True)                                                         # under 15 s
+    assert [cells(v, r)["Length"] for r in range(v.takes_table.rowCount())] == ["0:15"]
