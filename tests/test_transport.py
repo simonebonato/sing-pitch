@@ -254,3 +254,21 @@ def test_pending_seek_is_where_a_jump_not_yet_applied_will_go():
     assert tr.pending_seek_s == 1.0                  # clamped to the song
     tr.render(480)
     assert tr.pending_seek_s is None
+
+
+def test_start_at_begins_the_song_there_with_no_jump_at_any_speed():
+    song = ramp_song(3000)
+    tr = Transport(song, sample_rate=SR)
+    tr.start_at(1.0)
+    block = tr.render(100)
+    assert block.events == () and np.array_equal(block.audio[:, 0], 1000 + np.arange(100))
+    assert np.allclose(block.song_t, (1000 + np.arange(100)) / SR) and tr.log.song_time(0.05) == 1.05
+    slow = Transport(song, sample_rate=SR)
+    slow.set_speed(0.5, stretched(song, 0.5))
+    slow.start_at(1.0)
+    block = slow.render(100)
+    assert block.events == () and np.allclose(block.song_t, (1000 + np.arange(100) * 0.5) / SR)
+    assert np.allclose(block.audio[:, 0], np.round((2000 + np.arange(100)) * 0.5))      # 1.0 s into the stretched song
+    clamped = Transport(song, sample_rate=SR)
+    clamped.start_at(99.0)
+    assert clamped.position_s == 3.0 and clamped.finished

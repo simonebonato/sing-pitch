@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+import dataclasses
 import math
 import time
 import weakref
@@ -25,12 +26,13 @@ from ..pitch import PitchTracker
 from ..playback import BackingPlayer, DronePlayer
 from ..library.tempo import TempoDetector, detect_tempo, load_tempo
 from ..lyrics import store as lyrics_store
+from ..lyrics.note_starts import song_note_starts
 from ..playback.transport import LEAD_IN_S, CountIn, Loop
 from ..playback.stretch import SpeedCache, Stretcher, time_stretch
 from ..playback.outputs import OutputKind, default_output_name, headphone_warning, list_outputs, output_kind
 from ..reference import Band, Key, Melody, NearestNote, Reference
 from ..reference.melody import NotesMelody
-from ..reference.notes import PER_PHRASE, format_length
+from ..reference.notes import MIN_NOTE_RANGE, NOTE_LENGTH_STEP_S, PER_PHRASE, format_length
 from ..replay import Replay
 from ..settings import DEFAULT_OUTPUT, TRACKERS, Settings, allowed_tolerance
 from ..take_engine import (AUTO, FrameScore, LinearClock, NoteTally, PauseFold, SampledClock, SongClock, TakeRecord,
@@ -40,6 +42,7 @@ from ..take_store import (last_take_id, load_frames, rescore_take, row_notes, ro
                           saved_config, saved_latency, saved_octave, saved_reference, saved_row, saved_song_times)
 from .eliding import ElidedLabel, eliding_combo
 from .gui_gc import collect_on_the_ui_thread_only
+from .length_slider import NoteLengthSlider
 from .lyrics_view import LyricsStrip
 from .song_axis import SongTimeAxis
 from .timeline import Timeline
@@ -66,6 +69,7 @@ REFERENCE_TEXT = {"nearest": "Nearest note", "key": "Key", "melody": "Melody"}  
 SPEED_PRESETS = (70, 85, 100)    # the buttons beside the Speed box
 SPEED_DEBOUNCE_MS = 400   # +/- pressed several times: stretch only the Speed he stops on
 END_GRACE_S = 1.0     # Melody: keep listening this long after the Backing ends
+AT_END_S = 1.0        # a Listen begun this close to the song's end that plays to the end goes back to the song's opening
 JUMP_S = 5.0          # the arrow keys jump this far
 DRAW_STEP_S = 0.01    # the reference line is drawn at this resolution on the voice clock
 HALF_RANGE = 12      # semitones shown above and below the centre (4 s of a song spans up to ~20)
@@ -97,7 +101,9 @@ NOTE_LABEL_COLOR = (235, 245, 255)                  # Notes mode: the note name 
 VERDICT_ERAS = 4                                    # Notes mode: the Takes (Passes) before whose verdicts are still drawn
 NOTE_GAP_SAMPLES = 2                                # Notes mode: blank draw samples at the end of a bar, so bars stay apart
 NOTE_LABEL_WIDTH = 270                              # room for "C#4  out of key" at 32 px bold
-NOTE_SLIDER_PHRASE = 41                             # the Minimum note length slider: 1..40 tenths of a second, 41 per Phrase
+NOTE_SLIDER_PER_S = round(1 / NOTE_LENGTH_STEP_S)   # the Minimum note length slider: positions in steps of 0.05 s,
+NOTE_SLIDER_MIN = round(MIN_NOTE_RANGE[0] * NOTE_SLIDER_PER_S)            # 2..80 (0.1 to 4 s),
+NOTE_SLIDER_PHRASE = round(MIN_NOTE_RANGE[1] * NOTE_SLIDER_PER_S) + 1     # and 81 = one note per Phrase
 
 
 def _default_output() -> tuple[str | None, OutputKind]:
@@ -144,12 +150,14 @@ def pass_text(record: TakeRecord) -> str:
 
 
 def length_of_slider(value: int) -> float:
-    """The Minimum note length a slider position stands for: tenths of a second, the far end one note per Phrase."""
-    return PER_PHRASE if value >= NOTE_SLIDER_PHRASE else value / 10
+    """The Minimum note length a slider position stands for: twentieths of a second, the far end one note per Phrase."""
+    return PER_PHRASE if value >= NOTE_SLIDER_PHRASE else value / NOTE_SLIDER_PER_S
 
 
 def slider_of_length(min_note_s: float) -> int:
-    return NOTE_SLIDER_PHRASE if not np.isfinite(min_note_s) else min(40, max(1, round(10 * min_note_s)))
+    if not np.isfinite(min_note_s):
+        return NOTE_SLIDER_PHRASE
+    return min(NOTE_SLIDER_PHRASE - 1, max(NOTE_SLIDER_MIN, round(NOTE_SLIDER_PER_S * min_note_s)))
 
 
 def _volume_slider(tip: str) -> QtWidgets.QSlider:
@@ -162,7 +170,8 @@ def _volume_slider(tip: str) -> QtWidgets.QSlider:
 
 
 PAUSED_TEXT = "Paused. Press Space to go on."
-_PLAYING_TEXTS = ("Singing...", "Replaying Take")
+LISTENING_TEXT = "Listening... Space or Stop to stop."
+_PLAYING_TEXTS = ("Singing...", "Replaying Take", "Listening...")
 FIELD_HINT = "Typing in a text field: Space types a space here. Press Enter or Esc, then Space pauses the song."
 FIELD_FOCUS_STYLE = "background-color: #5a3d12;"
 
@@ -270,6 +279,7 @@ class MainWindow(QtWidgets.QWidget):
         self._speed_ready: tuple[str, int, tuple] | None = None   # (song id, percent, stems) loaded for the chosen Speed
         self._speed_job: tuple[int, str, int] | None = None       # (job, song id, percent) being prepared
         self._start_waiting = False      # Start was pressed while the Speed was prepared: the Take starts when it is ready
+        self._listen_waiting = False     # Listen was, likewise: Listen starts when the Speed is ready
         self._speed_playing = 100                                 # the percent the player is set to (or will start at)
         home = self._home     # not self in the lambda: window <-> preparer would be a cycle, freed by gc on any thread
         self._preparer = SpeedPreparer(lambda song_id: SpeedCache(Library(home).get(song_id).dir, SAMPLE_RATE,
@@ -317,9 +327,19 @@ class MainWindow(QtWidgets.QWidget):
         self._band_line: tuple[np.ndarray, np.ndarray] | None = None   # (x, MIDI) the Tolerance band is drawn around
         self._idle_melody: Melody | None = None      # the Melody the controls ask for (song, Notes): what the preview shows
         self._previewing = False                     # the plot shows the Melody preview (no Take, no replay)
-        self._preview_clock: LinearClock | None = None   # the preview's: song time = view time + where Start would begin
+        self._preview_clock: LinearClock | None = None   # the preview's: song time = view time + where it stands
+        self._stopped_clock: SongClock | None = None     # the Take's draw clock, kept after Stop while its plot is (#109)
         self._idle_octave = 0                        # the Octave shift the preview is drawn at (no frames to say)
+        self._length_set_by_singer = False            # the singer moved the Minimum note length slider on this song
+        self._browsed_to_s: float | None = None      # where the singer moved the preview (click, drag, arrow keys,
+                                                     # Listen); None = not moved: see _preview_at
         self._keep_plot = False                      # Stop and the end of a replay leave the plot as it is
+        self._listening = False                      # Listen is playing the song (self._backing is its player, no Take)
+        self._listen_began_s = 0.0                   # where the running Listen began: the preview goes back there when
+                                                     # the song plays to its end (#108)
+        self._listen_timer = QtCore.QTimer(self)
+        self._listen_timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self._listen_timer.timeout.connect(self._listen_tick)
         self._replay_tolerance: float | None = None  # a replay's: the Tolerance its Take was saved with (else the slider's)
         self._note_tally: NoteTally | None = None   # Notes mode per note: the running Take's (or replay's) notes
         self._verdicts: dict[int, Band] = {}        # ...and the verdict of each note that has ended
@@ -357,9 +377,12 @@ class MainWindow(QtWidgets.QWidget):
         self.pause_button.setToolTip("Space. Left/Right arrows jump 5 s; click the timeline to jump anywhere.")
         self.pause_button.setEnabled(False)
         self.pause_button.clicked.connect(self.toggle_pause)
+        self.listen_button = QtWidgets.QPushButton("Listen")
+        self.listen_button.clicked.connect(self.toggle_listen)
         self.timeline = Timeline()
         self.timeline.seek_requested.connect(self.seek)
-        for key, action in ((QtCore.Qt.Key_Space, self.toggle_pause), (QtCore.Qt.Key_Left, self.jump_back),
+        self.timeline.scrubbed.connect(self._scrub)
+        for key, action in ((QtCore.Qt.Key_Space, self._space), (QtCore.Qt.Key_Left, self.jump_back),
                             (QtCore.Qt.Key_Right, self.jump_forward)):    # bound methods: a lambda keeps self alive
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             shortcut.setContext(QtCore.Qt.WindowShortcut)
@@ -370,7 +393,7 @@ class MainWindow(QtWidgets.QWidget):
         self.section_box = eliding_combo(8)
         self.section_box.setFocusPolicy(QtCore.Qt.NoFocus)
         self.section_box.setToolTip("Drag across the timeline to mark a Section; drag its edges to adjust it")
-        self.section_box.currentIndexChanged.connect(self._section_chosen)
+        self.section_box.currentIndexChanged.connect(self._section_picked)
         self.section_name_edit = QtWidgets.QLineEdit()
         self.section_name_edit.setPlaceholderText("Section name")
         self.section_name_edit.setMinimumWidth(SECTION_NAME_MIN_W)    # the others give way, not this (#53)
@@ -460,13 +483,14 @@ class MainWindow(QtWidgets.QWidget):
         self.notes_box = QtWidgets.QCheckBox("Notes")
         self.notes_box.setFocusPolicy(QtCore.Qt.NoFocus)
         self.notes_box.setToolTip("Notes mode: show and score the melody as flat notes on exact semitones")
-        self.note_length_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-        self.note_length_slider.setRange(1, NOTE_SLIDER_PHRASE)
+        self.note_length_slider = NoteLengthSlider()
+        self.note_length_slider.setRange(NOTE_SLIDER_MIN, NOTE_SLIDER_PHRASE)
         self.note_length_slider.setValue(slider_of_length(player_settings.DEFAULT_MIN_NOTE_S))
         self.note_length_slider.setFixedWidth(120)
         self.note_length_slider.setFocusPolicy(QtCore.Qt.NoFocus)
         self.note_length_slider.setToolTip("Minimum note length: melody movements shorter than this merge into the "
-                                           "neighbouring note; far right = one note per Phrase")
+                                           "neighbouring note; far right = one note per Phrase. The mark under the "
+                                           "slider is the length suggested for this song.")
         self.note_length_label = QtWidgets.QLabel(format_length(player_settings.DEFAULT_MIN_NOTE_S))
         self.note_length_label.setMinimumWidth(70)
         self.tolerance_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
@@ -492,9 +516,9 @@ class MainWindow(QtWidgets.QWidget):
                                     "neural network, so History compares like with like. Fixed during a Take.")
         self.tracker_box.setCurrentIndex(TRACKERS.index(self._settings.tracker))
         self.tracker_box.currentIndexChanged.connect(self._tracker_chosen)   # bound method: a lambda keeps self alive
-        self.notes_box.toggled.connect(self._notes_changed)                # bound methods: a lambda keeps self alive
+        self.notes_box.toggled.connect(self._notes_ticked)                 # bound methods: a lambda keeps self alive
         self.note_length_slider.valueChanged.connect(self._note_length_moved)
-        self.note_length_slider.sliderReleased.connect(self._notes_changed)
+        self.note_length_slider.sliderReleased.connect(self._note_length_released)
         self.speed_box.valueChanged.connect(self._speed_changed)
         self.speed_box.valueChanged.connect(self._remember_player_settings)
         self.speed_box.valueChanged.connect(self._sync_speed_presets)
@@ -514,7 +538,7 @@ class MainWindow(QtWidgets.QWidget):
             keep_room.setRetainSizeWhenHidden(True)       # the notice row keeps its height with or without the notice
             w.setSizePolicy(keep_room)
         self.reference_box.currentTextChanged.connect(self._reference_changed)
-        self.song_box.currentIndexChanged.connect(self._preview_song)
+        self.song_box.currentIndexChanged.connect(self._song_picked)
         self._reference_changed()
         self.button = QtWidgets.QPushButton("Start")
         self.button.clicked.connect(self.toggle)
@@ -572,7 +596,7 @@ class MainWindow(QtWidgets.QWidget):
         devices.setStretchFactor(self.output_box, 1)
         top = QtWidgets.QHBoxLayout()
         for w in (QtWidgets.QLabel("Reference"), self.reference_box, self.key_box, self.drone_box, self.song_box,
-                  self.button, self.replay_button, self.history_button):
+                  self.button, self.listen_button, self.replay_button, self.history_button):
             top.addWidget(w)
         top.setStretchFactor(self.song_box, 1)
         for slider in (self.guide_slider, self.backing_slider, self.note_length_slider, self.tolerance_slider):
@@ -668,6 +692,9 @@ class MainWindow(QtWidgets.QWidget):
             self.calibrate_button: "Measure this Output's delay with clicks you answer, so Melody Takes are scored in sync",
             self.headphones_button: "Tell the app this Output is headphones: the Backing will not leak into the mic",
             self.button: "Start a Take: sing and watch your pitch. Press again to stop, score and save it",
+            self.listen_button: "Melody mode: play the song from the previewed spot (Backing and Guide vocal as set) "
+                                "without a Take: nothing is scored or saved. Space or this button stops it; Start then "
+                                "begins there, or at the Section's start when a Section is set",
             self.replay_button: "Play the last saved Take back through the plot (press again to stop)",
             self.history_button: "Open the history of your Takes: % in tune and cents off over time",
             self.note_label: "The note you are singing and how far off it is, in cents (c)",
@@ -846,6 +873,11 @@ class MainWindow(QtWidgets.QWidget):
             lyrics.setVisible(False)
             self.plot_widget.setMinimumHeight(self._plot_min_h + self._timeline_room)
 
+    def _song_picked(self, *_) -> None:
+        """Another song: the preview starts again at its own start, wherever the last one had been browsed to."""
+        self._browsed_to_s = None
+        self._preview_song()
+
     def _preview_song(self, *_) -> None:
         """Idle with Melody chosen: the Timeline shows the chosen song's reference melody. Not while a Take runs."""
         if self._runner is not None or self._replay is not None:
@@ -862,6 +894,7 @@ class MainWindow(QtWidgets.QWidget):
         self._show_lyrics_of(melody)                    # also when the plot is kept as the last Take left it
         self.reload_sections()
         self._show_preview()
+        self._sync_listen_button()
 
     def _show_preview(self, *_) -> None:
         """Idle with Melody chosen: the plot shows the chosen song's reference (line, Guide lines, Unscored stretches,
@@ -877,13 +910,7 @@ class MainWindow(QtWidgets.QWidget):
             return
         octave_k = self._octave_setting().k
         self._show_melody(melody, 0.0, octave_k)
-        span = self.timeline.section
-        start = span[0] if span is not None else 0.0
-        if span is None:                                # a song that is silent for its first seconds: show where it sings
-            t, midi = melody.midi_line()
-            sung = np.flatnonzero(np.isfinite(midi))
-            if len(sung) and not (np.isfinite(midi[(t >= -PAST_S) & (t <= FUTURE_S)])).any():
-                start = max(0.0, float(t[sung[0]]) - 1.0)
+        start = self._preview_at(melody)
         self._preview_clock = LinearClock(-start)
         self._previewing, self._idle_octave = True, octave_k
         self._verdicts, self._verdict_eras, self._note_tally, self._pending_cuts = {}, [], None, []
@@ -893,7 +920,8 @@ class MainWindow(QtWidgets.QWidget):
         self._dots.setData([], [])
         self._set_now(0.0)
         self._draw_melody(0.0)
-        self._lyrics_view.show_at(start)                # the line Start would begin on
+        self._lyrics_view.show_at(start)                # the line at the preview
+        self.timeline.set_playhead(start)
         axis = self._plot.getAxis("bottom")
         axis.picture = None                             # the x range is the same: the song times on it are not
         axis.update()
@@ -901,13 +929,64 @@ class MainWindow(QtWidgets.QWidget):
         if np.isfinite(seen).any():
             self._set_y(float(np.nanmedian(seen)))      # where the previewed stretch is, shown as the Take would
 
+    @property
+    def preview_at_s(self) -> float | None:
+        """The song time the idle Melody preview stands at now (None: no Melody preview to stand anywhere): _preview_at.
+        Idle browsing moves it (a click, a drag or an arrow key sets _browsed_to_s), and so does a Section (back to its
+        start). Listen plays from it and moves it as it plays. Not always where Start begins: see _take_begins_at."""
+        melody = self._idle_melody if self.reference_box.currentText() == "Melody" else None
+        return None if melody is None else self._preview_at(melody)
+
+    def _preview_at(self, melody: Melody) -> float:
+        """Where the preview stands: where the singer moved it (_browsed_to_s), else the Section's start, else the song's
+        start (a song silent for its first seconds: one second before it first sings, so the plot shows something,
+        though Start begins at 0)."""
+        if self._browsed_to_s is not None:
+            return self._browsed_to_s
+        span = self.timeline.section
+        if span is not None:
+            return span[0]
+        t, midi = melody.midi_line()
+        sung = np.flatnonzero(np.isfinite(midi))
+        if len(sung) and not (np.isfinite(midi[(t >= -PAST_S) & (t <= FUTURE_S)])).any():
+            return max(0.0, float(t[sung[0]]) - 1.0)
+        return 0.0
+
+    def _take_begins_at(self) -> float:
+        """Where a Melody Take without a loop begins: a set Section's start, else where the singer browsed to (or Listen
+        stopped), else 0, also for a song silent at its opening (the preview then shows its first sung spot)."""
+        span = self.timeline.section
+        if span is not None:
+            return span[0]
+        return 0.0 if self._browsed_to_s is None else self._browsed_to_s
+
+    def _can_browse(self) -> bool:
+        """Idle with Reference = Melody and a song chosen: a click, a drag or an arrow key moves the preview."""
+        return (self._runner is None and self._replay is None and self._idle_melody is not None
+                and self.reference_box.currentText() == "Melody")
+
+    def _browse(self, song_s: float) -> None:
+        """Idle: move the preview (plot, Lyrics, playhead) to song_s. Starts no Take and scores nothing."""
+        if not self._can_browse():
+            return
+        self._browsed_to_s = min(max(0.0, float(song_s)), self.timeline.duration_s)
+        self._show_preview()
+
+    def _scrub(self, song_s: float) -> None:
+        """The playhead dragged over song_s, not dropped yet: idle, the preview follows it live (#90 story 11); during a
+        Take or Listen the song jumps only where it is dropped (seek)."""
+        if self._backing is None:
+            self._browse(song_s)
+
     def seek(self, song_s: float) -> None:
         """Jump the running Melody Take's song to song_s (a click on the Timeline). A jump closes the Take. Inside a
-        looping Section it starts the next Pass there and the loop goes on; anywhere else it ends the loop."""
+        looping Section it starts the next Pass there and the loop goes on; anywhere else it ends the loop. With no
+        Take running it moves the idle preview instead (_browse)."""
         if self._backing is None:
+            self._browse(song_s)
             return
         inside = bool(self._backing.seek(song_s))    # the Transport's decision, on its fitted loop: inside, the next
-        if not inside:                                 # Pass starts there
+        if not inside and not self._listening:         # Pass starts there (Listen never loops: the box is left as it is)
             self._set_loop_box(False)
         self.timeline.set_playhead(song_s)
         self._playhead_hold = (float(song_s), time.perf_counter() + PLAYHEAD_HOLD_S)
@@ -945,6 +1024,11 @@ class MainWindow(QtWidgets.QWidget):
         except StopIteration:
             return None
 
+    def _section_picked(self, *_) -> None:
+        """The singer picked a Section in the box: the preview goes to it."""
+        self._browsed_to_s = None
+        self._section_chosen()
+
     def _section_chosen(self, *_) -> None:
         section = self._chosen_section()
         self.timeline.set_section(*((None,) if section is None else (section.start_s, section.end_s)))
@@ -975,6 +1059,7 @@ class MainWindow(QtWidgets.QWidget):
             return
         store.set_mark(start_s, end_s)
         self.timeline.set_section(start_s, end_s)
+        self._browsed_to_s = None                       # the preview goes to the new Section
         self._forget_overwrite()
         self._forget_section_message()
         self.section_name_edit.setText("")                 # the name belonged to the previous mark
@@ -991,6 +1076,7 @@ class MainWindow(QtWidgets.QWidget):
         if store is None:
             return
         self._forget_overwrite()
+        self._browsed_to_s = None                       # the preview goes to the Section's new start
         if name is None:
             store.set_mark(start_s, end_s)
         else:
@@ -1191,7 +1277,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def _apply_loop(self) -> None:
         """The running Take's player loops what the controls show (a changed Section starts again at Pass 1)."""
-        if self._backing is not None and hasattr(self._backing, "set_loop"):
+        if self._backing is not None and not self._listening and hasattr(self._backing, "set_loop"):
             loop = self._loop()
             if loop != getattr(self._backing, "loop", None):
                 self._backing.set_loop(loop)
@@ -1230,10 +1316,13 @@ class MainWindow(QtWidgets.QWidget):
         self.jump_by(JUMP_S)
 
     def jump_by(self, seconds: float) -> None:
-        if self._backing is not None:
-            pending = getattr(self._backing, "pending_seek_s", lambda: None)()   # a jump not yet applied: start from it
-            base = self._backing.position_s() if pending is None else pending
-            self.seek(max(0.0, base + seconds))
+        if self._backing is None:
+            if self._can_browse():
+                self._browse(self.preview_at_s + seconds)
+            return
+        pending = getattr(self._backing, "pending_seek_s", lambda: None)()   # a jump not yet applied: start from it
+        base = self._backing.position_s() if pending is None else pending
+        self.seek(max(0.0, base + seconds))
 
     @property
     def _paused(self) -> bool:
@@ -1241,6 +1330,165 @@ class MainWindow(QtWidgets.QWidget):
         if self._backing is not None:
             return bool(getattr(self._backing, "paused", False))     # a player that cannot pause is never paused
         return self._replay_paused_at is not None
+
+    def _space(self) -> None:
+        """Space: ends Listen (the pause button pauses it); during a Take or a replay it pauses and resumes."""
+        if self._listening:
+            self._stop_listen()
+        else:
+            self.toggle_pause()
+
+    # --- Listen: the song from the preview, no Take ------------------------------------------------------------------
+    def _can_listen(self) -> bool:
+        """Idle with Reference = Melody and a song that can be read, no calibration and no Start waiting for its Speed."""
+        return self._can_browse() and self._calibration is None and not self._start_waiting
+
+    def _sync_listen_button(self) -> None:
+        self.listen_button.setEnabled(self._listening or self._listen_waiting or self._can_listen())
+        self.listen_button.setText("Stop listening" if self._listening else
+                                   "Cancel listen" if self._listen_waiting else "Listen")
+
+    def _set_listen_waiting(self, waiting: bool) -> None:
+        """A Listen waiting for its Speed shows on its button as "Cancel listen" (pressing it again cancels), as Start does."""
+        self._listen_waiting = waiting
+        self._sync_listen_button()
+
+    def toggle_listen(self) -> None:
+        if self._listening:
+            self._stop_listen()
+        elif self._listen_waiting:
+            self._set_listen_waiting(False)
+            self.summary_label.setText("Listen cancelled.")
+        else:
+            self._start_listen()
+
+    def _listen_locked(self) -> tuple[QtWidgets.QWidget, ...]:
+        return (self.output_box, self.refresh_button, self.reference_box, self.song_box, self.octave_box, self.notes_box,
+                self.note_length_slider, self.calibrate_button, self.replay_button)
+
+    def _start_listen(self) -> None:
+        """Play the song from where the preview stands, with the Backing and Guide vocal at the set volumes and Speed.
+        No Take runner: nothing is tracked, scored or saved. The plot, Lyrics and playhead follow (_listen_tick)."""
+        if not self._can_listen():
+            return
+        song_id, percent = self.song_box.currentData(), self.speed_box.value()
+        stems = None if percent == 100 else self._stems_for_start(song_id, percent)
+        if percent != 100 and stems is None:              # starts by itself once ready, as Start does
+            self._set_listen_waiting(True)
+            self.summary_label.setText(f"Listening when {percent} % is ready… (Listen again to cancel)")
+            return
+        backing = None
+        try:
+            backing = self._open_backing(song_id, percent, stems, begin=self.preview_at_s)
+            backing.start()
+        except Exception as exc:
+            if backing is not None:
+                try:
+                    backing.stop()
+                except Exception:
+                    pass
+            self.summary_label.setText(f"Could not listen: {exc}")
+            return
+        self._speed_playing = percent
+        self._backing, self._listening = backing, True
+        self._listen_began_s = self.preview_at_s
+        self._playhead_hold = (0.0, 0.0)
+        for w in self._listen_locked():
+            w.setEnabled(False)
+        self.pause_button.setEnabled(True)
+        self._show_pause()
+        self._sync_listen_button()
+        self.summary_label.setText(LISTENING_TEXT)
+        self._listen_timer.start(TICK_MS)
+
+    def _open_backing(self, song_id: str, percent: int, stems, begin: float | None = 0.0, loop=None):
+        """A Backing for the song, not started yet: the Backing and Guide vocal at the set volumes, the Speed (stems None =
+        100 %), from loop's Lead-in when a loop is given, else from begin. What a Take and Listen both play."""
+        song = Library(self._home).get(song_id)
+        backing = self._backing_factory(song.backing_path, song.vocals_path, **self._output_kwargs())
+        backing.set_gains(*self._gains())
+        if loop is not None:
+            backing.set_loop(loop)
+        elif begin is not None and begin > 0:
+            backing.set_start(begin)
+        if stems is not None:
+            backing.set_speed(percent / 100, *stems)
+        return backing
+
+    def _stop_listen(self, at_the_end: bool = False) -> None:
+        """End Listen. The preview stays where the song stopped (the Start of a Take begins there, or at the Section's start
+        when a Section is set). A Listen that played to the song's end (at_the_end) puts the preview back where it began,
+        or at the song's opening when it began at the end, and clears the status line: a preview parked at the end would
+        leave Start nothing to sing and Listen nothing to play (#108)."""
+        if not self._listening:
+            return
+        if at_the_end:
+            began = self._listen_began_s
+            self._browsed_to_s = began if began < self.timeline.duration_s - AT_END_S else None
+        self._listen_timer.stop()
+        backing, self._backing, self._listening = self._backing, None, False
+        try:
+            backing.stop()
+        except Exception:
+            pass
+        for w in self._listen_locked():
+            w.setEnabled(True)
+        self.pause_button.setEnabled(False)
+        self._show_pause()                      # reads "Pause" now: no Backing, no replay paused
+        self._show_loop()
+        self._show_preview()
+        self._sync_listen_button()
+        if at_the_end:
+            self.summary_label.setText("")
+            return
+        at = self._browsed_to_s or 0.0
+        self.summary_label.setText(f"Stopped listening at {int(at // 60)}:{at % 60:04.1f}.")
+
+    def _close_listen(self) -> None:
+        self._stop_listen()
+
+    def _heard_song_s(self, backing) -> float:
+        """The song time heard now: the song log at the output frame that met the hardware one reported output latency
+        ago (never past what has been rendered); a paused player, or one with no device times yet, is where it stands."""
+        log, times = getattr(backing, "song_log", None), getattr(backing, "output_times", None)
+        if getattr(backing, "paused", False) or log is None or times is None or not len(times):
+            return backing.position_s()
+        delay = getattr(backing, "reported_latency_s", None) or 0.0
+        out = float(times.stream(times.clock.now() - delay))
+        song = log.song_time(min(max(out, 0.0), log.rendered_s))
+        return backing.position_s() if song is None else song
+
+    def _listen_tick(self) -> None:
+        """One redraw while listening: the plot, the Lyrics row and the playhead all take the same song-heard time, so
+        they agree as they do during a Take. Right after a jump the target is shown until the jump is heard
+        (_held_or_heard)."""
+        backing = self._backing
+        if not self._listening or backing is None:
+            self._listen_timer.stop()
+            return
+        if getattr(backing, "finished", False) and backing.position_s() > backing.duration_s + END_GRACE_S:
+            self._stop_listen(at_the_end=True)  # the song is over
+            return
+        self._listen_at(self._held_or_heard(self._heard_song_s(backing)))
+        self._show_pause()
+        self._show_loop()
+
+    def _listen_at(self, song_s: float) -> None:
+        """Draw the preview at song_s (what _show_preview draws, without rebuilding it) and keep it as the preview's
+        start, so wherever Listen stops is where the preview stands."""
+        melody = self._idle_melody
+        if melody is None:
+            return
+        song_s = min(max(0.0, float(song_s)), self.timeline.duration_s)
+        self._browsed_to_s = song_s
+        self._preview_clock = LinearClock(-song_s)
+        self._draw_melody(0.0)
+        self._lyrics_view.show_at(song_s)
+        self.timeline.set_playhead(song_s)
+        axis = self._plot.getAxis("bottom")
+        axis.picture = None
+        axis.update()
+        self._follow_y()
 
     def toggle_pause(self) -> None:
         """Space: pause or resume the song of the running Melody Take, or the replay on show. The Take goes on; the plot
@@ -1273,6 +1521,7 @@ class MainWindow(QtWidgets.QWidget):
         self._start_waiting = waiting
         if self._runner is None:
             self.button.setText("Cancel start" if waiting else "Start")
+        self._sync_listen_button()
 
     def _show_speed_hint(self) -> None:
         """In a loop a Speed change applies from the next Pass: until then the box says the new Speed while the old one
@@ -1338,13 +1587,16 @@ class MainWindow(QtWidgets.QWidget):
             return
         store = self._player_store()
         if store is not None:
-            store.save(PlayerSettings(self.guide_box.isChecked(), self.guide_slider.value() / 100,
+            kept = store.load()                       # the singer's length stays unless he moved the slider; the
+            store.save(PlayerSettings(self.guide_box.isChecked(), self.guide_slider.value() / 100,   # suggestion is kept
                                       self.backing_slider.value() / 100, self.speed_box.value(),
                                       self.section_box.currentData(), self.octave_box.currentData(),
-                                      self.notes_box.isChecked(), self._note_length(),
+                                      self.notes_box.isChecked(),
+                                      self._note_length() if self._length_set_by_singer else kept.min_note_s,
                                       between="count-in" if self.between_box.currentText() == "Count-in" else "lead-in",
                                       bpm=self._own_bpm(), beats_per_bar=self.beats_box.value(),
-                                      loop=self.loop_box.isChecked()))
+                                      loop=self.loop_box.isChecked(), suggested_min_note_s=kept.suggested_min_note_s,
+                                      suggestion_key=kept.suggestion_key))
 
     def _restore_player_settings(self, *_) -> None:
         """Put the chosen song's saved Guide vocal, volumes and Speed on the controls (the Section is picked by
@@ -1354,7 +1606,8 @@ class MainWindow(QtWidgets.QWidget):
         store = self._player_store()
         if store is None or self._runner is not None:
             return
-        saved = store.load()
+        saved = self._with_suggestion(store, store.load())
+        self._length_set_by_singer = False
         for widget, value in ((self.guide_box, saved.guide_on), (self.guide_slider, round(100 * saved.guide_gain)),
                               (self.backing_slider, round(100 * saved.backing_gain)),
                               (self.speed_box, saved.speed_pct)):
@@ -1365,13 +1618,10 @@ class MainWindow(QtWidgets.QWidget):
         self.octave_box.setCurrentIndex(max(0, self.octave_box.findData(saved.octave)) if saved.octave is not None
                                         else 0)
         self.octave_box.blockSignals(False)
-        for widget in (self.notes_box, self.note_length_slider):
-            widget.blockSignals(True)
+        self.notes_box.blockSignals(True)
         self.notes_box.setChecked(saved.notes)
-        self.note_length_slider.setValue(slider_of_length(saved.min_note_s))
-        for widget in (self.notes_box, self.note_length_slider):
-            widget.blockSignals(False)
-        self.note_length_label.setText(format_length(self._note_length()))
+        self.notes_box.blockSignals(False)
+        self._show_note_length(saved)
         self._sync_speed_presets()
         tempo = load_tempo(Library(self._home).get(self._speed_song()).dir)
         self._detected_bpm = None if tempo is None else tempo.bpm
@@ -1392,13 +1642,71 @@ class MainWindow(QtWidgets.QWidget):
 
     def _in_notes_mode(self, melody: Melody) -> Melody:
         """The Melody as the controls want it: its Notes-mode bars when Notes is ticked."""
-        return melody.notes(self._note_length()) if self.notes_box.isChecked() else melody
+        if not self.notes_box.isChecked():
+            return melody
+        starts, source = self._note_starts_of(melody.song_id)
+        return melody.notes(self._note_length(), starts, source)
+
+    def _note_starts_of(self, song_id: str) -> tuple[np.ndarray, str]:
+        """The song's note starts and where they come from (lyrics/note_starts.py): its Lyrics' (the editor's when it is
+        open on this song, they may not be saved yet, else lyrics.json's) and the onsets of its vocal, which are computed
+        the first time, here, and kept. Only called with no Take running: the preview and Start."""
+        try:
+            return song_note_starts(Library(self._home).get(song_id).dir, self._editing_lyrics_of(song_id))
+        except Exception:
+            return np.zeros(0), ""
+
+    def _with_suggestion(self, store, saved: PlayerSettings) -> PlayerSettings:
+        """The song's settings with its suggested Minimum note length (#96) up to date: worked out from the Melody and
+        its note starts the first time, and again when either changes (another extraction, new Lyrics), then kept in the
+        store beside the singer's own value, which it never touches. A song that cannot be read keeps what it had.
+        Only in Notes mode (saved.notes: what the box is set to), so a song chosen without it reads no vocal for onsets;
+        the note starts are the ones the bars are cut at (_note_starts_of: the open editor's Lyrics, else lyrics.json)."""
+        if not saved.notes:
+            return saved
+        try:
+            song_id = self._speed_song()
+            melody = Melody.from_song(Library(self._home).get(song_id))
+            starts, _ = self._note_starts_of(song_id)
+            key = melody.fingerprint(starts)
+            if key != saved.suggestion_key:
+                saved = dataclasses.replace(saved, suggested_min_note_s=melody.suggested_min_note_s(starts),
+                                            suggestion_key=key)
+                store.save(saved)
+        except Exception:
+            pass
+        return saved
 
     def _note_length_moved(self, *_) -> None:
-        """The slider moved: the label follows at once; while it is being dragged the song is reloaded only on release."""
+        """The slider moved: the label follows at once; while it is being dragged the song is reloaded only on release.
+        A move that is not a drag is the singer's own choice for this song (the restore moves it with signals blocked)."""
         self.note_length_label.setText(format_length(self._note_length()))
         if not self.note_length_slider.isSliderDown():
+            self._length_set_by_singer = True
             self._notes_changed()
+
+    def _note_length_released(self, *_) -> None:
+        self._length_set_by_singer = True
+        self._notes_changed()
+
+    def _notes_ticked(self, on: bool) -> None:
+        """Notes mode turned on: the song's suggested length is worked out now (not when the song was chosen without it),
+        marked, and the slider goes there unless the singer set a length for this song."""
+        store = self._player_store()
+        if on and store is not None and self._runner is None and self._replay is None:
+            saved = self._with_suggestion(store, dataclasses.replace(store.load(), notes=True))
+            self._show_note_length(saved, move=not self._length_set_by_singer)
+        self._notes_changed()
+
+    def _show_note_length(self, saved: PlayerSettings, move: bool = True) -> None:
+        """The slider at the length the song opens at (move) and its mark on the song's suggestion; no signals."""
+        self.note_length_slider.blockSignals(True)
+        if move:
+            self.note_length_slider.setValue(slider_of_length(saved.note_length_s))
+        self.note_length_slider.set_suggested_value(
+            None if saved.suggested_min_note_s is None else slider_of_length(saved.suggested_min_note_s))
+        self.note_length_slider.blockSignals(False)
+        self.note_length_label.setText(format_length(self._note_length()))
 
     def _notes_changed(self, *_) -> None:
         self.note_length_label.setText(format_length(self._note_length()))
@@ -1477,7 +1785,9 @@ class MainWindow(QtWidgets.QWidget):
 
     def _start_when_ready(self, failed: str | None = None) -> None:
         """A Start waiting for its Speed: start now when the chosen Speed is ready (or 100 %), keep waiting (saying for
-        which Speed) while it is prepared, give up when it failed or there is no song to start any more."""
+        which Speed) while it is prepared, give up when it failed or there is no song to start any more. A Listen
+        waiting for its Speed likewise (_listen_when_ready)."""
+        self._listen_when_ready(failed)
         if not self._start_waiting:
             return
         song_id, percent = self._speed_song(), self.speed_box.value()
@@ -1489,6 +1799,19 @@ class MainWindow(QtWidgets.QWidget):
             self._start_or_undo()
         else:
             self.summary_label.setText(f"Starting when {percent} % is ready… (Start again to cancel)")
+
+    def _listen_when_ready(self, failed: str | None = None) -> None:
+        if not self._listen_waiting:
+            return
+        song_id, percent = self._speed_song(), self.speed_box.value()
+        if failed is not None or not self._can_browse() or self._calibration is not None:
+            self._set_listen_waiting(False)
+            self.summary_label.setText(f"Not listening: {failed}" if failed else "Listen cancelled.")
+        elif percent == 100 or (self._speed_ready and self._speed_ready[:2] == (song_id, percent)):
+            self._set_listen_waiting(False)
+            self._start_listen()
+        else:
+            self.summary_label.setText(f"Listening when {percent} % is ready… (Listen again to cancel)")
 
     def _prepare_speed(self) -> None:
         if self._replay is not None:                 # due during a replay: the box shows the Take's Speed; after it
@@ -1654,6 +1977,7 @@ class MainWindow(QtWidgets.QWidget):
         """Play any saved Take back through the live view, with the settings it was sung with on the controls
         (Reference, song, Octave, Notes, Speed). A replay in progress is replaced. The controls go back to what they
         were when it ends, and nothing is remembered or stretched on the way."""
+        self._stop_listen()
         if self._runner is not None or self._calibration is not None:
             self._say_replay_failed("Stop the Take before replaying another." if self._runner is not None
                                     else "Wait for the calibration to finish before replaying.")
@@ -1692,6 +2016,7 @@ class MainWindow(QtWidgets.QWidget):
         self._set_now(0.0)
         self.replay_button.setText("Stop replay")
         self.button.setEnabled(False)
+        self._sync_listen_button()
         for w in (self.notes_box, self.note_length_slider):       # a replay is drawn as it was scored: they change nothing
             w.setEnabled(False)
         self.summary_label.setText(f"Replaying Take {take_id}...")
@@ -1766,6 +2091,7 @@ class MainWindow(QtWidgets.QWidget):
         finished." beside them when it ran out."""
         self._timer.stop()
         numbers = self._take_numbers(self._replay_take_id)
+        self._stopped_clock = self._replay_clock        # the plot stays as the replay left it: its axis too (#109)
         self._replay = self._replay_clock = self._replay_take_id = self._replay_tolerance = None
         self._replay_paused_at = None
         self.pause_button.setEnabled(False)
@@ -1782,6 +2108,7 @@ class MainWindow(QtWidgets.QWidget):
             self._speed_changed()
         self.replay_button.setText("Replay last Take")
         self.button.setEnabled(True)
+        self._sync_listen_button()
         for w in (self.notes_box, self.note_length_slider):
             w.setEnabled(self.reference_box.currentText() == "Melody")
         self._keep_plot = True
@@ -1807,8 +2134,8 @@ class MainWindow(QtWidgets.QWidget):
         end, a Speed being prepared is forgotten, History closes with it (it is a window of its own, so the app would
         otherwise live on with the song playing from a hidden window). The worker thread is stopped here, before any
         Qt object goes. Each step is tried even if one before it fails."""
-        for step in (self._close_take, self._close_replay, self._close_calibration, self._close_speed_work,
-                     self._close_history, self._close_lyrics_editor):
+        for step in (self._close_listen, self._close_take, self._close_replay, self._close_calibration,
+                     self._close_speed_work, self._close_history, self._close_lyrics_editor):
             try:
                 step()
             except Exception:
@@ -1830,6 +2157,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def _close_speed_work(self) -> None:
         self._set_start_waiting(False)
+        self._set_listen_waiting(False)
         self._speed_timer.stop()
         self._speed_job = None                   # a stretch still running finishes into the cache; nobody listens
 
@@ -1911,7 +2239,7 @@ class MainWindow(QtWidgets.QWidget):
             return
         if not reread and melody is not None and self._lyrics_song is not None                 and self._lyrics_song[0] == melody.song_id:
             return
-        lyrics, key = None, None
+        lyrics, key, quiet = None, None, []
         if melody is not None:
             try:
                 song_dir = Library(self._home).get(melody.song_id).dir
@@ -1920,13 +2248,15 @@ class MainWindow(QtWidgets.QWidget):
                 if key == self._lyrics_song:
                     return
                 lyrics = self._editing_lyrics_of(melody.song_id) or lyrics_store.load(song_dir)
+                quiet = melody.quiet_spans() if lyrics is not None else []     # no word lit over a gap (#110)
             except Exception:           # a song or a lyrics.json that cannot be read: no Lyrics, the rest works
                 lyrics = None
         self._lyrics_song = key
-        self._lyrics_view.set_lyrics(lyrics)
+        self._lyrics_view.set_lyrics(lyrics, quiet)
 
     def _show_melody(self, reference: Reference, latency_s: float, octave_k: int = 0) -> None:
         self._previewing, self._preview_clock, self._idle_octave = False, None, 0     # a preview sets these after
+        self._stopped_clock = None
         self._melody = reference if reference.kind == "melody" else None
         self._show_lyrics_of(self._melody, reread=False)   # Start and replays: no disk read when already held
         self._melody_latency = latency_s
@@ -1945,6 +2275,9 @@ class MainWindow(QtWidgets.QWidget):
                 self._set_y(float(np.nanmedian(midi)) + 12 * octave_k)    # a pinned Octave: look where he sings
 
     def _start(self) -> None:
+        self._set_listen_waiting(False)              # a Start wins over a Listen still waiting for its Speed
+        self._stop_listen()                          # one song at a time: the Take begins where Listen stopped (or at
+                                                     # the Section's start when a Section is set, as any Start)
         index = self.device_box.currentData()
         try:
             reference = self._reference()
@@ -1963,13 +2296,10 @@ class MainWindow(QtWidgets.QWidget):
                     self._set_start_waiting(True)
                     self.summary_label.setText(f"Starting when {percent} % is ready… (Start again to cancel)")
                     return
-                song = Library(self._home).get(reference.song_id)
-                backing = self._backing_factory(song.backing_path, song.vocals_path, **self._output_kwargs())
-                backing.set_gains(*self._gains())
-                if self._loop() is not None:                 # the Take starts on the Section's Lead-in, as Pass 1
-                    backing.set_loop(self._loop())
-                if stems is not None:
-                    backing.set_speed(percent / 100, *stems)
+                # on a loop the Take starts on the Section's Lead-in, as Pass 1; else at a set Section's start, or where
+                # he browsed to
+                backing = self._open_backing(reference.song_id, percent, stems, begin=self._take_begins_at(),
+                                             loop=self._loop())
                 self._speed_playing = percent
             config = self._score_config()
             self._runner = LiveRunner(self._input_factory(index), self._tracker, reference, self._home,
@@ -1992,6 +2322,7 @@ class MainWindow(QtWidgets.QWidget):
         self._oct_known = False
         self._set_now(0.0)
         self.button.setText("Stop")
+        self._sync_listen_button()
         for w in (self.device_box, self.output_box, self.refresh_button, self.reference_box, self.key_box, self.drone_box,
                   self.song_box, self.octave_box, self.notes_box, self.note_length_slider, self.calibrate_button,
                   self.tolerance_slider, self.tracker_box):
@@ -2022,6 +2353,7 @@ class MainWindow(QtWidgets.QWidget):
             record, error = self._runner.stop(), None
             self._backing = None
             self.tick(drain_only=True)
+            self._stopped_clock = self._runner.draw_clock    # the plot stays as the Take left it: its axis too (#109)
         except Exception as exc:        # the worker thread crashed: the Take is lost, say why
             record, error = None, str(exc)    # the text, not exc: a local holding it is a cycle via its traceback
         self._backing = None
@@ -2032,6 +2364,7 @@ class MainWindow(QtWidgets.QWidget):
         self.pause_button.setEnabled(False)
         self._show_pause()     # reads "Pause" now: no Backing, no replay paused
         self.button.setText("Start")
+        self._sync_listen_button()
         self.device_box.setEnabled(True)
         self.output_box.setEnabled(True)
         self.refresh_button.setEnabled(True)
@@ -2097,7 +2430,7 @@ class MainWindow(QtWidgets.QWidget):
     def start_calibration(self) -> None:
         """Clicks in the headphones; clap or sing "ta" on each. The measured delay becomes the default latency
         for the current output device."""
-        if self._runner is not None or self._replay is not None or self._calibration is not None:
+        if self._runner is not None or self._replay is not None or self._calibration is not None or self._listening:
             return
         output, _ = self._current_output()
         try:
@@ -2113,6 +2446,7 @@ class MainWindow(QtWidgets.QWidget):
         for w in (self.button, self.replay_button, self.calibrate_button, self.device_box, self.output_box,
                   self.refresh_button):
             w.setEnabled(False)
+        self._sync_listen_button()
         self.summary_label.setText("Calibrating: clap or sing 'ta' exactly on each click you hear (8 clicks)...")
         QtCore.QTimer.singleShot(int(1000 * self._calibration.duration_s) + 300, self.finish_calibration)
 
@@ -2124,6 +2458,7 @@ class MainWindow(QtWidgets.QWidget):
         for w in (self.button, self.replay_button, self.calibrate_button, self.device_box, self.output_box,
                   self.refresh_button):
             w.setEnabled(True)
+        self._sync_listen_button()
         output = self._calibration_output
         if result.latency_s is None:
             self.summary_label.setText(f"Calibration failed: heard {result.matched} of 8 answers. Try again, louder.")
@@ -2180,7 +2515,8 @@ class MainWindow(QtWidgets.QWidget):
         Take's own song times, else song time + latency."""
         if self._runner is not None and self._runner.song_clock is not None:
             return self._runner.draw_clock               # on the plot's axis (LiveRunner.drain, #63)
-        return self._replay_clock or self._preview_clock or LinearClock(self._melody_latency)
+        return (self._replay_clock or self._preview_clock or self._stopped_clock     # a stopped Take's plot, kept
+                or LinearClock(self._melody_latency))                                 # until a control is touched
 
     def _fold(self, clock: SongClock | None = None) -> PauseFold:
         """Voice time <-> the plot's view time: the draw clock's pauses folded away, so the plot stands still while the
@@ -2357,16 +2693,20 @@ class MainWindow(QtWidgets.QWidget):
         output latency). Paused, that is where the player stands, so both stand still on one song time. Right after a
         click on the Timeline (or an arrow key) it stays on the target until the song heard gets there (at most
         PLAYHEAD_HOLD_S), so it does not step back and forth."""
-        target, until = self._playhead_hold
-        song = float(self._song_times(np.array([now]), fold)[0])
-        if until and time.perf_counter() < until and not target - PLAYHEAD_NEAR_S <= song <= target + 1.0:
-            self.timeline.set_playhead(target)       # the jump is not heard yet
-            self._lyrics_view.show_at(target)
-            return
-        self._playhead_hold = (0.0, 0.0)
+        song = self._held_or_heard(float(self._song_times(np.array([now]), fold)[0]))
         if np.isfinite(song):
             self.timeline.set_playhead(song)
             self._lyrics_view.show_at(song)
+
+    def _held_or_heard(self, song: float) -> float:
+        """The song time the playhead and the Lyrics show, given the song heard: right after a jump (a click on the
+        Timeline, an arrow key) the jump's target until the song heard gets there (at most PLAYHEAD_HOLD_S), so they do
+        not step back and forth; else the song heard. A Take and Listen both go through here."""
+        target, until = self._playhead_hold
+        if until and time.perf_counter() < until and not target - PLAYHEAD_NEAR_S <= song <= target + 1.0:
+            return target                            # the jump is not heard yet
+        self._playhead_hold = (0.0, 0.0)
+        return song
 
     def _health_tick(self, started: float) -> None:
         """Tick duration and window size changes for the audio health record (audio_health.py)."""
@@ -2413,6 +2753,10 @@ class MainWindow(QtWidgets.QWidget):
             self._show_speed_hint()
         self._health_tick(tick_started)
         if not self._t:
+            # No voice frame yet (the tracker's look-ahead), but the song already plays: the Lyrics row shows the
+            # playhead's song time from Start on, not the idle preview's line (#91).
+            if self._backing is not None and not drain_only:
+                self._lyrics_view.show_at(self.timeline.playhead_s)
             return
         fold = self._fold()
         t, midi = fold.to_view(np.fromiter(self._t, float)), np.fromiter(self._midi, float)

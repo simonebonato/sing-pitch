@@ -57,6 +57,7 @@ class BackingPlayer:
         self._gains: Gains = (1.0, 0.0)
         self._stretched: tuple[float, np.ndarray, np.ndarray | None] | None = None   # (speed, Backing, vocal) at Speed
         self._loop: Loop | None = None
+        self._start_s = 0.0
         self._sr = sample_rate
         self._factory = stream_factory
         self._device = device
@@ -72,6 +73,8 @@ class BackingPlayer:
             transport.set_speed(*self._stretched)
         if self._loop is not None:
             transport.set_loop(self._loop)
+        elif self._start_s:
+            transport.start_at(self._start_s)
         return transport
 
     @classmethod
@@ -115,6 +118,12 @@ class BackingPlayer:
         the next start(). Pass events go to on_event. Any thread."""
         self._loop = loop
         self._transport.set_loop(loop)
+
+    def set_start(self, song_s: float) -> None:
+        """The next start() plays from this song time instead of the song start (no jump: the song simply begins
+        there). Stays for the following start()s; a loop starts at its own Lead-in instead."""
+        self._start_s = float(song_s)
+        self._transport.start_at(song_s)
 
     @property
     def loop(self) -> Loop | None:

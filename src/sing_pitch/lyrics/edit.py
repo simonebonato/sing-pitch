@@ -20,7 +20,8 @@ def shift(lyrics: Lyrics, indices, delta_s: float) -> Lyrics:
             continue
         d = max(delta_s, -ln.start_s)
         lines[i] = replace(ln, start_s=_r(ln.start_s + d), end_s=_r(ln.end_s + d), doubtful=False,
-                           words=[replace(w, start_s=_add(w.start_s, d), end_s=_add(w.end_s, d)) for w in ln.words])
+                           words=[replace(w, start_s=_add(w.start_s, d), end_s=_add(w.end_s, d),
+                                  syllable_starts_s=tuple(_r(x + d) for x in w.syllable_starts_s)) for w in ln.words])
     return replace(lyrics, lines=lines)
 
 

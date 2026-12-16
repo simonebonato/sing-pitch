@@ -244,4 +244,6 @@ class TakeEngine:
             note_mode="on" if getattr(self._reference, "min_note_s", None) is not None else "off",
             min_note_s=getattr(self._reference, "min_note_s", None),
             config=self._config,
+            note_starts=getattr(self._reference, "note_start_source", ""),
+            scoring_version=str(getattr(self._reference, "scoring_version", "")),
         )

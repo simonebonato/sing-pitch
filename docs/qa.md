@@ -93,15 +93,21 @@ with QA(home, mic="songs/x/vocals.wav", time_scale=1.0) as qa:   # mic="echo" is
   use 4).
 - Widgets: `names()`, `widget(name)`, `click(name)`, `set(name, value)` (combo text, check box, slider, spin box,
   line edit), `press(key)` (`"Space"`, `"Left"`, `"Right"`, `"L"`, `"+"`, `"-"`), `text(name)`. Each public widget's
-  objectName is its MainWindow attribute name: `button` (Start/Stop), `pause_button`, `reference_box`, `song_box`,
+  objectName is its MainWindow attribute name: `button` (Start/Stop), `listen_button`, `pause_button`, `reference_box`, `song_box`,
   `key_box`, `drone_box`, `guide_box`, `guide_slider`, `backing_slider`, `speed_box`, `octave_box`, `notes_box`,
   `note_length_slider`, `section_box`, `loop_box`, `replay_button`, `calibrate_button`, `summary_label`, `timeline`,
   `plot_widget`, ...
+- Idle browsing (#92): `seek(s)` and `press("Left"/"Right")` before Start move the preview; `move_playhead(s)` holds the playhead at s (the idle preview follows it live), `drag_playhead(s)` moves and drops it; `preview_at()` reads where the preview stands (not always where Start begins: a set Section's start wins, and a song silent at its opening previews 1 s before its first sung note while Start begins at 0).
+- Listen (#94): `click("listen_button")` starts and stops it (at a Speed not prepared yet it starts by itself once ready; the button reads "Cancel listen" meanwhile), `listening` says whether it plays; the playhead is `window.timeline.playhead_s` and the Lyrics line `lyrics_shown()`. `qa.hub._outputs` counts the Backings playing.
+- Song state: `paused`, `replaying`, `pass_index()` (the loop's Pass, 0 without a loop, None with no song playing), `speed_ready(percent)` (the chosen song's stems at that Speed are loaded, so Start or Listen begins at once).
+- Minimum note length (#96): `note_length_s()` reads the slider, `suggested_note_length_s()` the length it marks as the song's suggestion (None: no mark).
 - Time: `app_time()`, `wait(seconds)`, `wait_until(condition, timeout_s)`; both in app time.
 - Takes: `start_take(at_s=None)`, `stop_take()`, `pause()`, `seek(song_s)`, `mark_section(start_s, end_s)`,
   `running`.
 - State: `song_position()`, `summary()`, `takes()` (takes.csv rows), `plot_data()` (voice line, reference line,
-  now-line, x range), `screenshot(path)`.
+  now-line, x range), `lyrics_shown()` (the Lyrics row's line, lit word, coming up or not), `song_heard(at=None)`
+  (the song time in the headphones by the fake output's own record: the truth the window's clocks are checked
+  against), `screenshot(path)`.
 - Audio health: every Stop appends a row to `<home>/audio_health.csv` (`sing_pitch.audio_health`): lost output blocks
   and mic chunks with their time, steps back and spikes of the stamps, anchors, stamp jitter p50/p99 (20 us bins),
   block sizes, device names, reported latencies, tick p50/p99, window size changes. `audio_health.read(home)` reads it.

@@ -1,5 +1,6 @@
 """Per-song player settings (ticket #15): Guide vocal on/off, both volumes, the last Speed and the last Section are
 kept in the song's library folder and come back when the song is chosen again."""
+import dataclasses
 import json
 
 from audio import quiet
@@ -75,7 +76,10 @@ def test_the_controls_are_saved_for_the_chosen_song_as_they_change(qtbot, tmp_pa
     win.section_name_edit.setText("Chorus 1")
     win.save_section_button.click()
     win.speed_box.setValue(70)
-    assert Library(tmp_path).player_settings(a.id).load() == PlayerSettings(True, 0.4, 0.7, 70, "Chorus 1")
+    saved = Library(tmp_path).player_settings(a.id).load()
+    assert dataclasses.replace(saved, suggested_min_note_s=None, suggestion_key="") == PlayerSettings(
+        True, 0.4, 0.7, 70, "Chorus 1")                                  # the song's suggested length is kept beside them
+    assert saved.min_note_s is None                                      # and nothing here was the singer's own choice
     qtbot.waitUntil(lambda: win.speed_label.text() == "", timeout=5000)      # let the stretch thread finish
 
 

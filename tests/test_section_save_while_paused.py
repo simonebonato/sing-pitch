@@ -17,13 +17,13 @@ def test_saving_the_looping_unsaved_mark_does_not_move_the_paused_song_or_restar
         qa.wait(1.0)
         qa.pause()
         qa.wait(0.4)
-        where, number = qa.song_position(), qa.window._backing.pass_index
+        where, number = qa.song_position(), qa.pass_index()
         qa.set("section_name_edit", "Hook")
         qa.click("save_section_button")
         qa.wait(0.5)
         assert qa.window.section_box.currentText() == "Hook"
-        assert qa.song_position() == where and qa.window._backing.pass_index == number
-        assert qa.window._backing.loop.name == "Hook" and qa.window._paused
+        assert qa.song_position() == where and qa.pass_index() == number
+        assert qa.window._backing.loop.name == "Hook" and qa.paused
         qa.pause()
         qa.wait(0.3)
         assert qa.song_position() > where
@@ -46,5 +46,5 @@ def test_choosing_another_section_while_looping_moves_the_song_to_its_lead_in_on
         qa.set("section_box", "Hook")
         qa.wait(0.4)
         assert 7.9 < qa.song_position() < 8.5                  # Hook starts at 10 s, its Lead-in 2 s before
-        assert qa.window._paused
+        assert qa.paused
         qa.stop_take()
