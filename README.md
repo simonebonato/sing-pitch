@@ -197,7 +197,8 @@ it again on the plot. **Replay last Take** in the main window does the same for 
 ## Calibrate your headphones
 
 Headphones, and Bluetooth earbuds most of all, play the sound slightly late. If the app does not know by how much, it
-scores you as late. Choose your headphones under **Output**, press **Calibrate latency**, and clap or sing "ta" exactly
+scores you as late. Choose your headphones under **Output** (headphones connected after the app opened show up when
+you open the list), press **Calibrate latency**, and clap or sing "ta" exactly
 on each of the 8 clicks you hear. The app remembers the result for those headphones. Do it once per pair.
 
 ## Keyboard shortcuts

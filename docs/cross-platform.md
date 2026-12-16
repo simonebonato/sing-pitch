@@ -51,6 +51,15 @@ WASAPI with auto_convert delivered 100.0 % of the mic's samples over 8 s (same a
 Used by `audio_input.list_inputs`, `SoundDeviceInput.start`, `playback.outputs.list_outputs`,
 `default_output_name` and `playback.drone._open_output` (the Backing, Drone and calibration streams).
 
+**Devices connected after the start.** PortAudio reads the device list once, when it starts, on every OS: Refresh
+listed the same devices again, and headphones connected after the app opened never showed. `rescan()` restarts
+PortAudio (about 70 ms on the Windows laptop) and points the defaults at the new list. A restart closes every stream
+PortAudio has open, so each stream the app opens passes through `opened()`, and `rescan()` does nothing while one of
+them is still open. In the window that cannot happen today (the boxes and Refresh are locked during a Take and a
+calibration, the only times a stream is open); the guard keeps it so if that changes. Opening the Input or Output list
+rescans, and so does Refresh. Tried on the Windows laptop: headphones connected after the app opened showed in the
+Output list.
+
 ### 2. The host clock: `take_engine/clock.py`
 
 The app compares device stamps (when a block met the DAC, when a chunk left the ADC) with "now", so "now" must be

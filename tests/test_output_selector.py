@@ -258,3 +258,28 @@ def test_a_device_listing_that_fails_leaves_the_window_open_with_a_placeholder(q
     win = MainWindow(SwiftF0Tracker(), home=tmp_path, input_devices=broken, output_devices=broken)
     qtbot.addWidget(win)
     assert win.output_box.count() >= 1 and win.output_box.currentData() is None
+
+
+def test_opening_the_output_or_input_list_asks_the_audio_system_again_so_new_headphones_show(qtbot, tmp_path):
+    state = {"devices": [MIC, SPEAKERS], "plugged": [MIC, SPEAKERS], "rescans": 0}
+    from sing_pitch.ui import MainWindow
+
+    def rescan():                       # the real one restarts PortAudio, whose list changes only then
+        state["devices"], state["rescans"] = list(state["plugged"]), state["rescans"] + 1
+        return True
+
+    win = MainWindow(SwiftF0Tracker(), home=tmp_path, output_info=lambda: ("MacBook Pro Speakers", "speakers"),
+                     input_devices=lambda: [d for d in state["devices"] if d["max_input_channels"] > 0],
+                     output_devices=lambda: output_devices(state["devices"]), output_kind_of=kinds,
+                     rescan_devices=rescan)
+    qtbot.addWidget(win)
+    assert state["rescans"] == 0                                 # PortAudio has just started: nothing to ask
+    state["plugged"] = DEVICES                                   # the earbuds connect after the window opened
+    win.output_box.showPopup()
+    assert win.output_box.findText("WF-1000XM5") >= 0 and state["rescans"] == 1
+    win.output_box.hidePopup()
+    win.device_box.showPopup()
+    assert win.device_box.findText("WF-1000XM5") >= 0 and state["rescans"] == 2
+    win.device_box.hidePopup()
+    win.refresh_button.click()
+    assert state["rescans"] == 3
