@@ -86,28 +86,39 @@ def test_drift_makes_the_output_play_more_frames_than_the_mic_hears():
     assert np.polyfit(t, f / SR, 1)[0] == pytest.approx(1.002, abs=1e-5)       # the DAC times say so too
 
 
-def held_gil_run(monkeypatch, late_at_end_ms=None):
-    """The held-GIL run of the deadline test: GIL held 150 ms at 0.5 s, deadlines 20 ms (out) / 60 ms (mic), 1 s of app
-    time at scale 1. Returns the run and `seen`, one entry per hub step: (how late it ran, output open, mic open).
+DEADLINE_OUT_MS, DEADLINE_IN_MS = 20, 60            # the real-time deadlines of the held-GIL tests (output, mic)
+DEADLINES = f"deadline={DEADLINE_OUT_MS}:{DEADLINE_IN_MS}"
 
-    late_at_end_ms makes the machine slow on purpose near the stop: the hub thread sleeps that long inside one step at
-    0.85 s, and the hub then stops the streams itself right after the first on-time mic step that follows, as a UI
-    thread that wakes late does on a slow runner. 70 ms loses the next few mic steps, as they
-    catch up (the first is about 65 ms late)."""
-    seen = []
+
+def lost_by_deadline(late_s, deadline_ms):
+    """The hub's own rule (FakeAudioHub._step): a step that runs more than the deadline late is lost."""
+    return late_s * 1000 > deadline_ms
+
+
+def held_gil_run(monkeypatch, slow_step_ms=None):
+    """The held-GIL run of the deadline test: GIL held 150 ms at 0.5 s, deadlines DEADLINE_OUT_MS / DEADLINE_IN_MS, 1 s
+    of app time at scale 1. Returns the run, `seen` (one entry per hub step: how late it ran, output open, mic open)
+    and `forced_stops` (one entry per forced stop: the number of steps run before it).
+
+    slow_step_ms makes the machine slow on purpose near the stop. The hub thread sleeps that long inside one step at
+    0.85 s. The sleep comes after that step's lateness is set, so the step after it is about slow_step_ms late (less
+    one 5.3 ms step), and the steps that follow catch up. The hub stops both streams itself, once, right after the
+    first on-time mic step that follows, as a UI thread that wakes late does on a slow runner."""
+    seen, forced_stops = [], []
     step = FakeAudioHub._step
-    state = {"slept": False, "after": 0}
+    state = {"slept": False, "on_time_after": 0}
 
     def recording_step(self):
-        if late_at_end_ms is not None:
-            if state["after"] == 1:                                   # one on-time mic step after the slow one: stop
+        if slow_step_ms is not None:
+            if state["on_time_after"] == 1 and not forced_stops:      # one on-time mic step after the slow one: stop
+                forced_stops.append(len(seen))
                 for stream in self._outputs + self._inputs:
                     stream.stop()
-            elif state["slept"] and self._late_s * 1000 <= 60 and self._inputs:
-                state["after"] += 1                                   # delivered mic steps since the slow one
+            if state["slept"] and self._inputs and not lost_by_deadline(self._late_s, DEADLINE_IN_MS):
+                state["on_time_after"] += 1                           # delivered mic steps since the slow one
             if not state["slept"] and self._frame / SR >= 0.85:
                 state["slept"] = True
-                time.sleep(late_at_end_ms / 1000)
+                time.sleep(slow_step_ms / 1000)
         seen.append((self._late_s, bool(self._outputs), bool(self._inputs)))
         step(self)
 
@@ -118,7 +129,7 @@ def held_gil_run(monkeypatch, late_at_end_ms=None):
             time.sleep(0.002)
         hold_the_gil(150)
 
-    return run("deadline=20:60", seconds=1.0, scale=1.0, during=stall), seen
+    return run(DEADLINES, seconds=1.0, scale=1.0, during=stall), seen, forced_stops
 
 
 def lost_steps_the_streams_can_show(seen):
@@ -130,21 +141,22 @@ def lost_steps_the_streams_can_show(seen):
     (Chunks that follow a loss one at a time, lost-delivered-lost-delivered, merge into one jump that the next on-time
     chunk confirms: still the last pair of delivered chunks that counts.) Lost steps after that are the hub's, not the
     timeline's to count."""
-    out = [late > 0.020 for late, o, _ in seen if o]
-    mic = [late > 0.060 for late, _, i in seen if i]
-    last_out = max((k for k, lost in enumerate(out) if not lost), default=0)
-    last_pair = max((k for k in range(len(mic) - 1) if not mic[k] and not mic[k + 1]), default=0)
-    return sum(out[:last_out]), sum(mic[:last_pair])
+    out_lost = [lost_by_deadline(late, DEADLINE_OUT_MS) for late, out_open, _ in seen if out_open]
+    in_lost = [lost_by_deadline(late, DEADLINE_IN_MS) for late, _, in_open in seen if in_open]
+    last_out = max((k for k, lost in enumerate(out_lost) if not lost), default=0)
+    last_pair = max((k for k in range(len(in_lost) - 1) if not in_lost[k] and not in_lost[k + 1]), default=0)
+    return sum(out_lost[:last_out]), sum(in_lost[:last_pair])
 
 
 def check_the_lost_steps(run_result, seen):
     hub, out, mic, dacs, chunks = run_result
-    assert hub.lost_out_steps == sum(late > 0.020 and o for late, o, _ in seen)
-    assert hub.lost_in_steps == sum(late > 0.060 and i for late, _, i in seen)
-    lost_out, lost_in = lost_steps_the_streams_can_show(seen)
-    assert sum(dac_jumps(dacs)) == pytest.approx(lost_out * STEP / SR, abs=1e-6)
-    assert mic.times.lost_s == pytest.approx(lost_in * STEP / SR, abs=1e-6)
-    return lost_out, lost_in
+    assert hub.lost_out_steps == sum(lost_by_deadline(late, DEADLINE_OUT_MS) and out_open
+                                     for late, out_open, _ in seen)
+    assert hub.lost_in_steps == sum(lost_by_deadline(late, DEADLINE_IN_MS) and in_open for late, _, in_open in seen)
+    shown_out, shown_in = lost_steps_the_streams_can_show(seen)
+    assert sum(dac_jumps(dacs)) == pytest.approx(shown_out * STEP / SR, abs=1e-6)
+    assert mic.times.lost_s == pytest.approx(shown_in * STEP / SR, abs=1e-6)
+    return shown_out, shown_in
 
 
 def test_a_deadline_turns_a_held_gil_into_lost_blocks_on_both_sides(monkeypatch):
@@ -159,25 +171,32 @@ def test_a_deadline_turns_a_held_gil_into_lost_blocks_on_both_sides(monkeypatch)
     one later callback, the mic two chunks in a row, because StreamTimeline confirms a jump with the next block. A slow
     machine can end the run inside a loss (macOS CI: the mic timeline one step short of the hub's count), so the
     expected counts come from the record and never from the hub's total."""
-    run_result, seen = held_gil_run(monkeypatch)
+    run_result, seen, _ = held_gil_run(monkeypatch)
     hub = run_result[0]
     assert 0.145 < max(late for late, _, _ in seen) < 0.4                     # the hold stopped the hub ~150 ms
     check_the_lost_steps(run_result, seen)
-    lost_out = hub.lost_out_steps * STEP / SR
-    lost_in = hub.lost_in_steps * STEP / SR
-    assert lost_out >= 0.125 - STEP / SR and lost_in >= 0.085 - STEP / SR     # at least 150 - 20 / 150 - 60 ms
-    assert lost_out - lost_in >= 0.040 - 2 * STEP / SR                        # the mic waits 40 ms longer
+    lost_out_s = hub.lost_out_steps * STEP / SR
+    lost_in_s = hub.lost_in_steps * STEP / SR
+    assert lost_out_s >= 0.125 - STEP / SR and lost_in_s >= 0.085 - STEP / SR     # at least 150 - 20 / 150 - 60 ms
+    assert lost_out_s - lost_in_s >= 0.040 - 2 * STEP / SR                        # the mic waits 40 ms longer
 
 
 def test_a_slow_step_at_the_stop_leaves_a_loss_no_timeline_can_show(monkeypatch):
-    """The hub thread runs late on purpose near the stop (70 ms: a few more mic steps lost and several more output steps),
-    and the streams stop one on-time step later. The lost mic steps have one chunk after them, not the two that confirm them,
-    and the lost output steps have no callback after them: the hub counts them, the timelines cannot, and the exact
-    expectation still holds."""
-    run_result, seen = held_gil_run(monkeypatch, late_at_end_ms=70)
+    """The hub thread sleeps 100 ms inside one step at 0.85 s, so the next step runs about 100 ms late and the steps
+    after it catch up, 5 ms a step. The mic steps more than 60 ms late are lost (about 8 on a fast Mac) and so are the
+    output steps more than 20 ms late (about 9 more than the streams show). The hub then stops the streams, once,
+    after the first on-time mic step. The lost mic steps have one chunk after them, not the two that confirm them, and
+    the lost output steps have no callback after them: the hub counts them, the timelines cannot, and the exact
+    expectation still holds.
+
+    The 40 ms margin of the sleep over the deadline keeps a slow runner from ending the loss early. A runner so slow
+    that the hub never gets back under 60 ms never reaches the stop: forced_stops then fails the test, so it cannot
+    pass without the scenario it is built for."""
+    run_result, seen, forced_stops = held_gil_run(monkeypatch, slow_step_ms=100)
     hub = run_result[0]
-    lost_out, lost_in = check_the_lost_steps(run_result, seen)
-    assert hub.lost_in_steps - lost_in >= 1 and hub.lost_out_steps - lost_out >= 1    # the slow step really cost some
+    assert len(forced_stops) == 1                                             # the stop really came, from the hub
+    shown_out, shown_in = check_the_lost_steps(run_result, seen)
+    assert hub.lost_in_steps - shown_in >= 1 and hub.lost_out_steps - shown_out >= 1    # the slow step really cost some
 
 
 def test_without_faults_a_held_gil_loses_nothing():
