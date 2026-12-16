@@ -4,10 +4,20 @@ from __future__ import annotations
 from PySide6 import QtCore, QtWidgets
 
 
-def eliding_combo(chars: int = 16) -> QtWidgets.QComboBox:
+class OpeningCombo(QtWidgets.QComboBox):
+    """A combo box that says when its list is about to open, so the list can be filled again first."""
+
+    opening = QtCore.Signal()
+
+    def showPopup(self) -> None:
+        self.opening.emit()
+        super().showPopup()
+
+
+def eliding_combo(chars: int = 16, kind: type[QtWidgets.QComboBox] = QtWidgets.QComboBox) -> QtWidgets.QComboBox:
     """Long names are elided in the box (the popup shows them whole), so a YouTube-length song title or Section name
     cannot widen the window (#25)."""
-    box = QtWidgets.QComboBox()
+    box = kind()
     box.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
     box.setMinimumContentsLength(chars)
     return box

@@ -9,13 +9,20 @@ Why WASAPI on Windows (measured 2026-11-26, Realtek laptop, docs/cross-platform.
 latency and stamps input chunks with no host time (currentTime 0, inputBufferAdcTime a few ms within the buffer);
 WASAPI measured 46 ms out / 22 ms in with real stamps on PortAudio's clock. WASAPI shared mode only opens a
 stream at the device's own rate and channel count, so its auto_convert flag is set: then the app's 48 kHz mono
-input and the song's own rate open on any device, as they do on Core Audio."""
+input and the song's own rate open on any device, as they do on Core Audio.
+
+PortAudio lists the devices once, when it starts: headphones connected later are not in its list on any OS until it
+is restarted. rescan() restarts it, which closes every stream it has open, so it only does so when every stream the
+app opened (each passes through opened()) is closed."""
 from __future__ import annotations
+
+import weakref
 
 PREFERRED = ("Core Audio", "Windows WASAPI", "ALSA")   # the best of each OS; a machine has at most one of them
 
 _chosen: int | None = None
 _done = False
+_streams: weakref.WeakSet = weakref.WeakSet()      # every stream the app opened, until it is gone
 
 
 def host_api() -> int | None:
@@ -58,3 +65,31 @@ def stream_options(device=None) -> dict:
         return {"extra_settings": sd.WasapiSettings(auto_convert=True)} if name == "Windows WASAPI" else {}
     except Exception:
         return {}
+
+
+def opened(stream):
+    """Note a stream just opened (rescan waits until it is closed) and return it."""
+    _streams.add(stream)
+    return stream
+
+
+def rescan() -> bool:
+    """Make PortAudio list the devices again, so headphones connected since the start show up. Restarting PortAudio
+    closes its streams, so nothing happens while a stream of the app is open: then False. Never raises. A restart that
+    stopped PortAudio but could not start it again is retried by the next call, so the app is never left without audio
+    for the rest of its run."""
+    global _done
+    if any(not getattr(s, "closed", True) for s in _streams):
+        return False
+    try:
+        import sounddevice as sd
+
+        if getattr(sd, "_initialized", 1):     # 0: the last restart stopped PortAudio and failed to start it
+            sd._terminate()
+        _done = False                          # the chosen host API and its defaults are read again from the new list
+        sd._initialize()
+        sd.default.device = (None, None)       # indices of the old list; host_api() points them at the new one
+    except Exception:
+        return False
+    host_api()
+    return True

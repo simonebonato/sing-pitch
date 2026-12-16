@@ -14,6 +14,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..audio_backend import rescan
 from ..audio_input import AudioInput, SoundDeviceInput, list_inputs, pick_input
 from ..config import SAMPLE_RATE, TOLERANCE_RANGE, TOLERANCE_STEP, ScoreConfig, data_dir
 from ..calibration import CalibrationRun
@@ -40,7 +41,7 @@ from ..take_engine import (AUTO, FrameScore, LinearClock, NoteTally, PauseFold, 
 from ..take_engine.note_scores import scored_per_note
 from ..take_store import (last_take_id, load_frames, rescore_take, row_notes, row_settings, saved_clock_times,
                           saved_config, saved_latency, saved_octave, saved_reference, saved_row, saved_song_times)
-from .eliding import ElidedLabel, eliding_combo
+from .eliding import ElidedLabel, OpeningCombo, eliding_combo
 from .gui_gc import collect_on_the_ui_thread_only
 from .length_slider import NoteLengthSlider
 from .lyrics_view import LyricsStrip
@@ -255,6 +256,7 @@ class MainWindow(QtWidgets.QWidget):
         input_devices: Callable[[], list[dict]] = list_inputs,
         output_devices: Callable[[], list[dict]] = list_outputs,
         output_kind_of: Callable[[str], OutputKind] = output_kind,
+        rescan_devices: Callable[[], bool] = rescan,
         tempo_detector: TempoDetector = detect_tempo,
         fast_tracker_factory: Callable[[], PitchTracker] | None = None,
     ):
@@ -273,6 +275,7 @@ class MainWindow(QtWidgets.QWidget):
         self._health_ui = audio_health.UiStats()     # tick times and size changes of the running Take
         self._output_info = output_info                  # the system default output: (name, kind)
         self._input_devices, self._output_devices, self._output_kind_of = input_devices, output_devices, output_kind_of
+        self._rescan_devices = rescan_devices
         self._calibration_player_factory = calibration_player_factory
         self._calibration: CalibrationRun | None = None
         self._calibration_output: str | None = None   # the Output the running calibration measures
@@ -349,13 +352,15 @@ class MainWindow(QtWidgets.QWidget):
         self._pending_cuts: list[float] = []        # Take boundaries (voice time) whose later scores are not in yet
         self._tally_args: tuple[Reference, ScoreConfig] | None = None
 
-        self.device_box = eliding_combo()
-        self.output_box = eliding_combo()
+        self.device_box = eliding_combo(kind=OpeningCombo)
+        self.output_box = eliding_combo(kind=OpeningCombo)
         self.output_box.setToolTip("Where you hear the Backing, Guide vocal and Drone. Fixed during a Take.")
+        self.device_box.opening.connect(self.refresh_devices)     # headphones connected since the start show up
+        self.output_box.opening.connect(self.refresh_devices)
         self.refresh_button = QtWidgets.QPushButton("Refresh")
         self.refresh_button.setToolTip("Look for newly connected inputs and outputs")
         self.refresh_button.clicked.connect(self.refresh_devices)
-        self.refresh_devices()
+        self._list_devices()
         self.output_box.currentIndexChanged.connect(self._output_changed)       # after the first fill: no save at startup
         self.reference_box = QtWidgets.QComboBox()
         self.reference_box.addItems(["Nearest note", "Key", "Melody"])
@@ -766,9 +771,15 @@ class MainWindow(QtWidgets.QWidget):
             if isinstance(value, QtWidgets.QWidget) and not name.startswith("_"):
                 value.setObjectName(name)
 
-    def refresh_devices(self) -> None:
-        """List the inputs and outputs again (a headset connected since the start). Each keeps its selection by name:
-        device indices move when devices come and go. The remembered Output stays in settings while it is unplugged."""
+    def refresh_devices(self, *_) -> None:
+        """Ask the audio system for its devices again (a headset connected since the start, audio_backend.rescan), then
+        list them. Opening the Input or Output list does this too, so Refresh is rarely needed."""
+        self._rescan_devices()
+        self._list_devices()
+
+    def _list_devices(self) -> None:
+        """List the inputs and outputs. Each keeps its selection by name: device indices move when devices come and
+        go. The remembered Output stays in settings while it is unplugged."""
         kept_input = self.device_box.currentText()
         self.device_box.blockSignals(True), self.output_box.blockSignals(True)
         try:

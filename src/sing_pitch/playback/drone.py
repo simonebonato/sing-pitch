@@ -60,9 +60,9 @@ class Drone:
 def _open_output(**kwargs):
     import sounddevice as sd
 
-    from ..audio_backend import stream_options
+    from ..audio_backend import opened, stream_options
 
-    return sd.OutputStream(**stream_options(kwargs.get("device")), **kwargs)
+    return opened(sd.OutputStream(**stream_options(kwargs.get("device")), **kwargs))
 
 
 class DronePlayer:

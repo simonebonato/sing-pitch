@@ -62,7 +62,7 @@ class SoundDeviceInput:
     def start(self, on_chunk: Callable[[np.ndarray], None]) -> None:
         import sounddevice as sd
 
-        from ..audio_backend import stream_options
+        from ..audio_backend import opened, stream_options
         from ..take_engine import StreamTimeline
 
         times = self.times = StreamTimeline()
@@ -84,10 +84,10 @@ class SoundDeviceInput:
             received += frames
             on_chunk(indata[:, 0].copy())  # buffer is reused by PortAudio
 
-        self._stream = sd.InputStream(
+        self._stream = opened(sd.InputStream(
             device=self.device_index, channels=1, samplerate=self.sample_rate, blocksize=self._blocksize,
             dtype="float32", latency="low", callback=callback, **stream_options(self.device_index),
-        )
+        ))
         self._stream.start()
         self._latency = float(getattr(self._stream, "latency", 0.0) or 0.0)
 
