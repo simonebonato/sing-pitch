@@ -19,8 +19,18 @@ EMPTY_TEXT = "No Takes yet. Sing a Take and it will show up here."
 EMPTY_FILTER_TEXT = "No scored Takes match this filter."
 
 
-TABLE_HEADERS = ("When", "Reference", "Song", "Section", "Pass", "Speed", "In tune", "Median cents off")
+TABLE_HEADERS = ("When", "Length", "Reference", "Song", "Section", "Pass", "Speed", "In tune", "Median cents off")
+SHORT_TAKE_S = 15        # "Hide Takes under" starts at this length: shorter ones are usually false starts
 WATCH_MS = 1000          # how often an open window looks for a newly saved Take
+
+
+def format_duration(seconds: float | None) -> str:
+    """A Take's length as m:ss (h:mm:ss from an hour), so a short Take worth deleting shows at a glance; "" unknown."""
+    if seconds is None:
+        return ""
+    minutes, secs = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
 class HistoryView(QtWidgets.QWidget):
@@ -43,6 +53,16 @@ class HistoryView(QtWidgets.QWidget):
         self.section_box = eliding_combo(12)
         self.notes_box = eliding_combo(6)
         self.tolerance_box = eliding_combo(6)
+        self.hide_short_box = QtWidgets.QCheckBox("Hide Takes under")
+        self.hide_short_box.setToolTip("Leave out of the charts and the list the Takes shorter than this: false "
+                                       "starts. Passes of a Section always show")
+        self.min_length_box = QtWidgets.QSpinBox()
+        self.min_length_box.setRange(1, 3600)
+        self.min_length_box.setSuffix(" s")
+        self.min_length_box.setValue(SHORT_TAKE_S)
+        min_tip = "The shortest Take still shown when Hide Takes under is ticked, in seconds"
+        self.min_length_box.setToolTip(min_tip)
+        self.min_length_box.lineEdit().setToolTip(min_tip)
         self.refresh_button = QtWidgets.QPushButton("Refresh")
         for box, tip in ((self.reference_box, "Show only Takes against this Reference"),
                          (self.song_box, "Show only Takes of this song (Melody Takes)"),
@@ -63,6 +83,7 @@ class HistoryView(QtWidgets.QWidget):
         header = self.takes_table.horizontalHeader()
         header.setStretchLastSection(True)
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
         self.takes_table.setToolTip("Your Takes, newest first: double-click one to replay it")
         self.replay_button = QtWidgets.QPushButton("Replay")
         self.replay_button.setToolTip("Replay the chosen Take in the main window, with the settings it was sung with")
@@ -100,9 +121,14 @@ class HistoryView(QtWidgets.QWidget):
                 row.addWidget(w)
             row.addStretch(1)
         more.addWidget(self.refresh_button)
+        length_row = QtWidgets.QHBoxLayout()                       # its own row: the two above must stay narrowable
+        length_row.addWidget(self.hide_short_box)
+        length_row.addWidget(self.min_length_box)
+        length_row.addStretch(1)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(top)
         layout.addLayout(more)
+        layout.addLayout(length_row)
         layout.addWidget(self.empty_label, 1)
         layout.addWidget(self.plot_widget, 2)
         layout.addWidget(self.takes_table, 1)
@@ -117,6 +143,8 @@ class HistoryView(QtWidgets.QWidget):
         self.takes_table.cellDoubleClicked.connect(self._replay_row)
         for box in self._boxes():
             box.currentIndexChanged.connect(self._apply_filters)
+        self.hide_short_box.toggled.connect(self._apply_filters)
+        self.min_length_box.valueChanged.connect(self._apply_filters)
         self._table_seen: tuple[int, int] | None = None       # takes.csv as the window last read it (mtime, size)
         space = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Space), self)     # bound signal: no lambda over self
         space.setContext(QtCore.Qt.WindowShortcut)
@@ -178,9 +206,10 @@ class HistoryView(QtWidgets.QWidget):
             box.setEnabled(enabled)
         self._apply_filters()
 
-    def _apply_filters(self) -> None:
+    def _apply_filters(self, *_) -> None:
         ref, song, guide, speed, section, notes, tolerance = (box.currentData() for box in self._boxes())
-        self.show_series(self.history.series(ref, song, guide, speed, section, notes, tolerance))
+        shortest = float(self.min_length_box.value()) if self.hide_short_box.isChecked() else None
+        self.show_series(self.history.series(ref, song, guide, speed, section, notes, tolerance, shortest))
 
     def pct_label(self) -> str:
         return self._pct_plot.getAxis("left").labelText
@@ -209,7 +238,8 @@ class HistoryView(QtWidgets.QWidget):
         chosen = self._chosen_take_id()                      # a reload keeps the row that was chosen
         self.takes_table.setRowCount(len(points))
         for r, p in enumerate(points):
-            cells = (p.started_at.strftime("%Y-%m-%d %H:%M:%S"), REFERENCE_LABEL.get(p.reference, p.reference),
+            cells = (p.started_at.strftime("%Y-%m-%d %H:%M:%S"), format_duration(p.duration_s),
+                     REFERENCE_LABEL.get(p.reference, p.reference),
                      p.song or "", p.section or "", "" if p.pass_index is None else str(p.pass_index),
                      f"{p.speed_pct} %", f"{p.pct_in_tune:.0f} %", f"{p.median_abs_cents:.0f}")
             for c, text in enumerate(cells):

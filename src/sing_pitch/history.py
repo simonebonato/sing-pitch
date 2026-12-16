@@ -25,6 +25,7 @@ class HistoryPoint:
     take_id: str = ""                 # the Take's id in the summary table (what a replay asks for)
     tolerance_cents: float = 25.0     # the Tolerance it was scored with; rows saved before the column: 25
     pass_index: int | None = None     # the Pass number of a looped Section's Take (None = not a Pass)
+    duration_s: float | None = None   # how long the Take ran; None when its cell is empty or unreadable
 
 
 @dataclass(frozen=True)
@@ -76,15 +77,19 @@ class History:
 
     def series(self, reference: str | None = None, song: str | None = None, guide_vocal: str | None = None,
                speed: int | None = None, section: str | None = None, note_mode: str | None = None,
-               tolerance: float | None = None) -> Series:
+               tolerance: float | None = None, min_duration_s: float | None = None) -> Series:
         """The Takes matching every filter given (None = any). section: a Section name, or WHOLE_SONG for Takes that
-        were not a Pass. tolerance: the Tolerance in cents the Takes were scored with."""
+        were not a Pass. tolerance: the Tolerance in cents the Takes were scored with. min_duration_s: Takes that ran
+        less (as shown, in whole seconds) are left out, except Passes (as long as their Section, so a short one is no
+        false start) and Takes whose length is unknown."""
         pts = [p for p in self._points
                if (reference is None or p.reference == reference) and (song is None or p.song == song)
                and (guide_vocal is None or p.guide_vocal == guide_vocal) and (speed is None or p.speed_pct == speed)
                and (section is None or (p.section or WHOLE_SONG) == section)
                and (note_mode is None or p.note_mode == note_mode)
-               and (tolerance is None or p.tolerance_cents == tolerance)]
+               and (tolerance is None or p.tolerance_cents == tolerance)
+               and (min_duration_s is None or p.pass_index is not None or p.duration_s is None
+                    or round(p.duration_s) >= min_duration_s)]       # the length as shown (whole seconds)
         return Series([p.started_at for p in pts], [p.pct_in_tune for p in pts], [p.median_abs_cents for p in pts],
                       tolerance_cents=[p.tolerance_cents for p in pts], points=pts)
 
@@ -109,7 +114,17 @@ def load_history(home: Path) -> History:
                     guide_vocal=guide, speed_pct=speed, section=(r.get("section_name") or None),
                     note_mode=row_notes(r)[0], take_id=r.get("id") or "", tolerance_cents=row_config(r).green_cents,
                     pass_index=int(r["pass_index"]) if r.get("pass_index") else None,
+                    duration_s=_seconds(r.get("duration_s")),
                 ))
             except (KeyError, TypeError, ValueError):
                 continue
     return History(points)
+
+
+def _seconds(cell: str | None) -> float | None:
+    """A duration cell as seconds; None when it is missing, unreadable or negative (the Take still shows)."""
+    try:
+        value = float(cell) if cell else None
+    except ValueError:
+        return None
+    return value if value is not None and value >= 0 else None
