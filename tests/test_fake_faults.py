@@ -1,5 +1,6 @@
 """The fake hardware's faults (#49) do what a real device does under load, and its timestamps tell the truth."""
 import time
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -58,15 +59,6 @@ def dac_jumps(dacs):
     return jump[jump > 1e-4]
 
 
-def test_an_underflow_is_silence_the_dac_time_shows_and_the_frame_count_does_not():
-    hub, out, mic, dacs, _ = run("underflow=0.5:40")
-    jumps = dac_jumps(dacs)
-    assert len(jumps) >= 2 and np.allclose(jumps, 8 * STEP / SR, atol=1e-6)      # 40 ms -> whole steps (42.7 ms)
-    assert out.played.glitches == len(jumps)                                     # the truth agrees
-    assert 8 * len(jumps) <= hub.lost_out_steps <= 8 * (len(jumps) + 1)          # a loss at the stop shows no jump
-    assert mic.times.glitches == 0                                               # the mic heard on
-
-
 def test_an_overflow_is_mic_audio_never_delivered_and_its_timestamps_show_the_gap():
     hub, out, mic, dacs, chunks = run("overflow=0.5:20")
     assert mic.times.glitches >= 2 and mic.times.lost_s == pytest.approx(4 * STEP / SR * mic.times.glitches)
@@ -88,6 +80,18 @@ def test_drift_makes_the_output_play_more_frames_than_the_mic_hears():
 
 DEADLINE_OUT_MS, DEADLINE_IN_MS = 20, 60            # the real-time deadlines of the held-GIL tests (output, mic)
 DEADLINES = f"deadline={DEADLINE_OUT_MS}:{DEADLINE_IN_MS}"
+UNDERFLOW_EVERY_S, UNDERFLOW_MS = 0.5, 40           # the underflow test's fault: 40 ms is 7.5 steps, so 8 are lost
+UNDERFLOW_STEPS = 8
+UNDERFLOW_RUNS = 4                                  # in 2 s of app time, the 4th one starts at 2.0 s: at the stop
+
+
+class Step(NamedTuple):
+    """What the rules say about one hub step: lost on the output, lost on the mic, and which streams were open."""
+    lost_out: bool
+    lost_in: bool
+    out_open: bool
+    in_open: bool
+    late_s: float = 0.0                # how late the step ran (app seconds)
 
 
 def lost_by_deadline(late_s, deadline_ms):
@@ -95,34 +99,58 @@ def lost_by_deadline(late_s, deadline_ms):
     return late_s * 1000 > deadline_ms
 
 
+def record_the_steps(monkeypatch, rules, before_step=None):
+    """Wrap the hub's step to record one Step per hub step, in `seen`. rules(hub) gives (lost_out, lost_in) for the step
+    about to run (computed here from the fault's spec, not read from the hub's count). before_step(hub, seen) runs
+    first and may stop the streams, so that the Step records them closed."""
+    seen = []
+    step = FakeAudioHub._step
+
+    def recording_step(self):
+        if before_step is not None:
+            before_step(self, seen)
+        seen.append(Step(*rules(self), bool(self._outputs), bool(self._inputs), self._late_s))
+        step(self)
+
+    monkeypatch.setattr(FakeAudioHub, "_step", recording_step)
+    return seen
+
+
+def deadline_rules(hub):
+    return lost_by_deadline(hub._late_s, DEADLINE_OUT_MS), lost_by_deadline(hub._late_s, DEADLINE_IN_MS)
+
+
+def underflow_rules(hub):
+    """FakeAudioHub's underflow: UNDERFLOW_STEPS steps every UNDERFLOW_EVERY_S of hub frames, from the first step."""
+    every = round(UNDERFLOW_EVERY_S * SR)
+    return hub._frame >= every and hub._frame % every < UNDERFLOW_STEPS * STEP, False
+
+
 def held_gil_run(monkeypatch, slow_step_ms=None):
     """The held-GIL run of the deadline test: GIL held 150 ms at 0.5 s, deadlines DEADLINE_OUT_MS / DEADLINE_IN_MS, 1 s
-    of app time at scale 1. Returns the run, `seen` (one entry per hub step: how late it ran, output open, mic open)
-    and `forced_stops` (one entry per forced stop: the number of steps run before it).
+    of app time at scale 1. Returns the run, `seen` (one Step per hub step) and `forced_stops` (one entry per forced
+    stop: the number of steps run before it).
 
     slow_step_ms makes the machine slow on purpose near the stop. The hub thread sleeps that long inside one step at
     0.85 s. The sleep comes after that step's lateness is set, so the step after it is about slow_step_ms late (less
     one 5.3 ms step), and the steps that follow catch up. The hub stops both streams itself, once, right after the
     first on-time mic step that follows, as a UI thread that wakes late does on a slow runner."""
-    seen, forced_stops = [], []
-    step = FakeAudioHub._step
+    forced_stops = []
     state = {"slept": False, "on_time_after": 0}
 
-    def recording_step(self):
+    def slow_then_stop(hub, seen):
         if slow_step_ms is not None:
             if state["on_time_after"] == 1 and not forced_stops:      # one on-time mic step after the slow one: stop
                 forced_stops.append(len(seen))
-                for stream in self._outputs + self._inputs:
+                for stream in hub._outputs + hub._inputs:
                     stream.stop()
-            if state["slept"] and self._inputs and not lost_by_deadline(self._late_s, DEADLINE_IN_MS):
+            if state["slept"] and hub._inputs and not lost_by_deadline(hub._late_s, DEADLINE_IN_MS):
                 state["on_time_after"] += 1                           # delivered mic steps since the slow one
-            if not state["slept"] and self._frame / SR >= 0.85:
+            if not state["slept"] and hub._frame / SR >= 0.85:
                 state["slept"] = True
                 time.sleep(slow_step_ms / 1000)
-        seen.append((self._late_s, bool(self._outputs), bool(self._inputs)))
-        step(self)
 
-    monkeypatch.setattr(FakeAudioHub, "_step", recording_step)
+    seen = record_the_steps(monkeypatch, deadline_rules, slow_then_stop)
 
     def stall(hub):
         while hub.now_s < 0.5:
@@ -132,31 +160,122 @@ def held_gil_run(monkeypatch, slow_step_ms=None):
     return run(DEADLINES, seconds=1.0, scale=1.0, during=stall), seen, forced_stops
 
 
-def lost_steps_the_streams_can_show(seen):
-    """(output, mic) lost steps the streams' own timestamps can show, from the record of how late each step ran.
+def underflow_run(monkeypatch, stop_after_played_steps=None):
+    """The underflow test's run: 2 s of app time at scale 20, an underflow every UNDERFLOW_EVERY_S.
 
-    Output: a lost block is a jump in the DAC times of the callbacks, so it shows once a later callback is made, one is
-    enough. Mic: StreamTimeline takes a stamp that is later than its model for a tentative anchor and counts the loss
-    only when the next block agrees with that anchor, so a loss shows once two delivered chunks in a row come after it.
-    (Chunks that follow a loss one at a time, lost-delivered-lost-delivered, merge into one jump that the next on-time
-    chunk confirms: still the last pair of delivered chunks that counts.) Lost steps after that are the hub's, not the
-    timeline's to count."""
-    out_lost = [lost_by_deadline(late, DEADLINE_OUT_MS) for late, out_open, _ in seen if out_open]
-    in_lost = [lost_by_deadline(late, DEADLINE_IN_MS) for late, _, in_open in seen if in_open]
-    last_out = max((k for k, lost in enumerate(out_lost) if not lost), default=0)
-    last_pair = max((k for k in range(len(in_lost) - 1) if not in_lost[k] and not in_lost[k + 1]), default=0)
-    return sum(out_lost[:last_out]), sum(in_lost[:last_pair])
+    stop_after_played_steps puts the stop where the machine's speed otherwise decides it: the hub thread stops both
+    streams itself, once the output has played that many steps after the last underflow (UNDERFLOW_RUNS-th) ended. Then
+    the run goes on to 2.4 s, so that the main thread never stops first."""
+    state = {"runs": 0, "was_lost": False, "played": 0, "stopped": False}
+
+    def stop_after_the_last_underflow(hub, seen):
+        lost = underflow_rules(hub)[0] and bool(hub._outputs)
+        state["runs"] += lost and not state["was_lost"]
+        state["was_lost"] = lost
+        if state["runs"] >= UNDERFLOW_RUNS and not lost and hub._outputs:
+            if state["played"] == stop_after_played_steps and not state["stopped"]:
+                state["stopped"] = True
+                for stream in hub._outputs + hub._inputs:
+                    stream.stop()
+            state["played"] += 1
+
+    hook = None if stop_after_played_steps is None else stop_after_the_last_underflow
+    seen = record_the_steps(monkeypatch, underflow_rules, hook)
+    seconds = 2.0 if stop_after_played_steps is None else 2.4
+    return run(f"underflow={UNDERFLOW_EVERY_S}:{UNDERFLOW_MS}", seconds=seconds), seen
+
+
+class Shown(NamedTuple):
+    """The lost steps that count, and the glitches, each clock can show, from a record of the steps."""
+    dac_lost: int          # lost output steps the callbacks' DAC times jump over
+    dac_jumps: int         # how many separate jumps those are
+    played_lost: int       # lost output steps in the output's own StreamTimeline (out.played)
+    played_glitches: int
+    mic_lost: int          # lost mic steps in the mic's StreamTimeline (mic.times)
+    mic_glitches: int
+
+
+def before_the_last(lost, delivered_in_a_row):
+    """The flags of `lost` that `delivered_in_a_row` delivered steps in a row come after: the ones a clock can show."""
+    last = max((k for k in range(len(lost) - delivered_in_a_row + 1) if not any(lost[k:k + delivered_in_a_row])),
+               default=0)
+    return lost[:last]
+
+
+def runs_of(lost):
+    """Separate runs of lost steps (each one is a jump in DAC times)."""
+    return sum(flag and (k == 0 or not lost[k - 1]) for k, flag in enumerate(lost))
+
+
+def glitches_of(lost):
+    """Glitches StreamTimeline counts: runs of lost steps, but lost steps with a single delivered step between them are
+    one jump (tests/test_stream_timeline.py)."""
+    return sum(flag and not any(lost[max(0, k - 2):k]) for k, flag in enumerate(lost))
+
+
+def lost_steps_the_streams_can_show(seen):
+    """What the clocks of the streams can show of the lost steps in the record `seen`, from the lost steps alone.
+
+    Output, DAC times: a lost block is a jump between two callbacks, so it shows once a later callback is made: one
+    played step after it is enough. Output, StreamTimeline and mic, StreamTimeline: the first stamp after a loss is a
+    tentative anchor and the next one that agrees with it confirms the loss, so a loss shows once two played steps in
+    a row come after it (a lost step makes no callback and adds no stamp). Lost steps after that are the hub's, not the
+    clocks' to count. A run of lost steps at the stop, or a stop one played step after it, is therefore not an error
+    of the clock."""
+    out_lost = [step.lost_out for step in seen if step.out_open]
+    in_lost = [step.lost_in for step in seen if step.in_open]
+    dac, timeline, mic = before_the_last(out_lost, 1), before_the_last(out_lost, 2), before_the_last(in_lost, 2)
+    return Shown(sum(dac), runs_of(dac), sum(timeline), glitches_of(timeline), sum(mic), glitches_of(mic))
 
 
 def check_the_lost_steps(run_result, seen):
+    """The hub's own counts equal the record's, and every clock shows exactly the steps it can (see
+    lost_steps_the_streams_can_show)."""
     hub, out, mic, dacs, chunks = run_result
-    assert hub.lost_out_steps == sum(lost_by_deadline(late, DEADLINE_OUT_MS) and out_open
-                                     for late, out_open, _ in seen)
-    assert hub.lost_in_steps == sum(lost_by_deadline(late, DEADLINE_IN_MS) and in_open for late, _, in_open in seen)
-    shown_out, shown_in = lost_steps_the_streams_can_show(seen)
-    assert sum(dac_jumps(dacs)) == pytest.approx(shown_out * STEP / SR, abs=1e-6)
-    assert mic.times.lost_s == pytest.approx(shown_in * STEP / SR, abs=1e-6)
-    return shown_out, shown_in
+    assert hub.lost_out_steps == sum(step.lost_out and step.out_open for step in seen)
+    assert hub.lost_in_steps == sum(step.lost_in and step.in_open for step in seen)
+    shown = lost_steps_the_streams_can_show(seen)
+    assert sum(dac_jumps(dacs)) == pytest.approx(shown.dac_lost * STEP / SR, abs=1e-6)
+    assert len(dac_jumps(dacs)) == shown.dac_jumps
+    assert (out.played.lost_s, out.played.glitches) == (pytest.approx(shown.played_lost * STEP / SR, abs=1e-6),
+                                                        shown.played_glitches)
+    assert (mic.times.lost_s, mic.times.glitches) == (pytest.approx(shown.mic_lost * STEP / SR, abs=1e-6),
+                                                      shown.mic_glitches)
+    return shown
+
+
+def test_an_underflow_is_silence_the_dac_time_shows_and_the_frame_count_does_not(monkeypatch):
+    """Every UNDERFLOW_EVERY_S the output plays UNDERFLOW_STEPS steps of silence and its stream stands still. The
+    callbacks' DAC times jump over each silence by exactly UNDERFLOW_STEPS steps, the output's own StreamTimeline counts
+    it as a glitch, and the mic hears on.
+
+    What each clock can show of the last underflow depends on where the stop lands, and on a slow or busy machine the
+    stop lands later (the main thread polls every 5 ms, about 19 steps of app time at this scale). The DAC times show an
+    underflow once one callback follows it, StreamTimeline once two played steps follow it. With the stop one played
+    step after the 4th underflow there are 4 jumps and 3 glitches, which is no error. The expected counts therefore
+    come from the record of every step, so that a miscount in the middle of the run still fails, and the lost steps are
+    the hub's count exactly (check_the_lost_steps)."""
+    run_result, seen = underflow_run(monkeypatch)
+    hub, out, mic, dacs, _ = run_result
+    jumps = dac_jumps(dacs)
+    assert len(jumps) >= 2 and np.allclose(jumps, UNDERFLOW_STEPS * STEP / SR, atol=1e-6)   # 40 ms -> whole steps
+    shown = check_the_lost_steps(run_result, seen)
+    assert shown.dac_jumps >= 2 and shown.played_glitches >= 2 and shown.dac_lost == UNDERFLOW_STEPS * shown.dac_jumps
+    assert mic.times.glitches == 0                                                 # the mic heard on
+
+
+@pytest.mark.parametrize("played_steps, expected_jumps, expected_glitches", [(0, 3, 3), (1, 4, 3), (2, 4, 4)])
+def test_the_stop_after_the_last_underflow_decides_what_the_clocks_can_show(monkeypatch, played_steps, expected_jumps,
+                                                                              expected_glitches):
+    """The stop forced where a slow machine puts it: right after the 4th underflow (no callback after it, so no jump
+    and no glitch for it), one played step after it (a jump, still no glitch: the 3 / 4 of the failing CI runs), two
+    played steps after it (both). The numbers are written out here, and the record has to agree with them."""
+    run_result, seen = underflow_run(monkeypatch, stop_after_played_steps=played_steps)
+    hub, out, mic, dacs, _ = run_result
+    assert (len(dac_jumps(dacs)), out.played.glitches) == (expected_jumps, expected_glitches)
+    shown = check_the_lost_steps(run_result, seen)
+    assert (shown.dac_jumps, shown.played_glitches) == (expected_jumps, expected_glitches)
+    assert hub.lost_out_steps == UNDERFLOW_STEPS * UNDERFLOW_RUNS and mic.times.glitches == 0
 
 
 def test_a_deadline_turns_a_held_gil_into_lost_blocks_on_both_sides(monkeypatch):
@@ -173,7 +292,7 @@ def test_a_deadline_turns_a_held_gil_into_lost_blocks_on_both_sides(monkeypatch)
     expected counts come from the record and never from the hub's total."""
     run_result, seen, _ = held_gil_run(monkeypatch)
     hub = run_result[0]
-    assert 0.145 < max(late for late, _, _ in seen) < 0.4                     # the hold stopped the hub ~150 ms
+    assert 0.145 < max(step.late_s for step in seen) < 0.4                     # the hold stopped the hub ~150 ms
     check_the_lost_steps(run_result, seen)
     lost_out_s = hub.lost_out_steps * STEP / SR
     lost_in_s = hub.lost_in_steps * STEP / SR
@@ -195,8 +314,8 @@ def test_a_slow_step_at_the_stop_leaves_a_loss_no_timeline_can_show(monkeypatch)
     run_result, seen, forced_stops = held_gil_run(monkeypatch, slow_step_ms=100)
     hub = run_result[0]
     assert len(forced_stops) == 1                                             # the stop really came, from the hub
-    shown_out, shown_in = check_the_lost_steps(run_result, seen)
-    assert hub.lost_in_steps - shown_in >= 1 and hub.lost_out_steps - shown_out >= 1    # the slow step really cost some
+    shown = check_the_lost_steps(run_result, seen)
+    assert hub.lost_in_steps - shown.mic_lost >= 1 and hub.lost_out_steps - shown.dac_lost >= 1    # the slow step really cost some
 
 
 def test_without_faults_a_held_gil_loses_nothing():
