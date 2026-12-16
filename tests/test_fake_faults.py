@@ -89,7 +89,7 @@ UNDERFLOW_STEPS = math.ceil(UNDERFLOW_MS / 1000 * SR / STEP)       # 40 ms is 7.
 UNDERFLOW_RUNS = 4                                  # in 2 s of app time, the 4th one starts at 2.0 s: at the stop
 CLOCK_GAP_S = 0.003                                 # the sleep between the two reads of the hub clock
 HELD_UP_AT_S = 0.1                                  # the clock tests hold the hub thread at its first step after this
-ON_TIME_SCALE = 0.1                                 # the on-time clock test runs slow: 53 ms of wall time between steps
+ON_TIME_SCALE = 0.01                                # the on-time clock test runs slow: 533 ms of wall time per step
 HELD_UP_STEPS = 2.5                                 # steps of wall time that pass while it is held (CI saw 2.3 steps)
 CATCH_UP_TIMEOUT_S = 5.0
 
@@ -548,13 +548,15 @@ def test_a_hub_on_time_between_two_steps_moves_the_clock_by_the_wall_time_that_p
     """What the natural test below only checks when the clock happens to have no step in the gap (about half the runs
     at 3 ms against a 5.3 ms step), made certain: the thread is held right after a step, so the frame is a step ahead of
     the wall clock and nothing steps while the clock is read twice. The run is slowed to ON_TIME_SCALE, so that the
-    reader has 53 ms to read twice, not 2 ms, before the wall clock reaches the frame. The clock must then move by
-    the wall time of the gap, no more and no less. A now() that returns the frame stepped to, without running between
-    steps, does not move at all and fails here every time."""
+    reader has 533 ms of wall time, not 5 ms, before the wall clock reaches the frame: a slow runner that wakes the
+    reader 1.8 ms late (macOS CI saw that at 0.1, a 53 ms window) or 100 ms late still reads on time. The clock must
+    then move by the wall time of the gap, no more and no less. A now() that returns the frame stepped to, without
+    running between steps, does not move at all and fails here every time. Nothing is retried: a reader that loses
+    the whole 533 ms fails the first assert, which names the precondition instead of the clock."""
     with hub_held_up(monkeypatch, inside_a_step=False, time_scale=ON_TIME_SCALE) as (hub, release):
         reads = read_the_hub_clock_twice(hub)
+        assert reads.late_at_first_read_s == 0.0, "precondition: the reader lost the whole window before the first read"
         assert check_the_hub_clock(hub, reads) is ClockCase.ON_TIME
-        assert reads.late_at_first_read_s == 0.0
 
 
 def test_the_hub_clock_runs_between_steps_and_matches_the_output_timestamps():
